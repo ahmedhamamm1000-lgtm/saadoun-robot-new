@@ -6,6 +6,7 @@ import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
+import dns from 'node:dns/promises';
 import { WebSocketServer, WebSocket } from 'ws';
 import { GoogleGenAI, LiveServerMessage, Modality, Type } from '@google/genai';
 import { buildSaadounSystemPrompt } from './src/lib/persona';
@@ -17,8 +18,32 @@ import {
   sanitizeVoice,
 } from './src/lib/liveConfig';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import {
+  buildGeminiContents,
+  extractGroundingSources,
+  extractSafeUiActions as extractClientSafeUiActions,
+  extractWebSearchQueries,
+  GEMINI_IMAGE_FALLBACK_MODEL,
+  IMAGEN_MODEL,
+  TEXT_CHAT_MODEL,
+} from './src/lib/geminiHelpers';
+import {
+  detectWebSearchIntent,
+  enrichAndDedupeSources,
+  extractPageMetadataFromHtml,
+  isBlockedHostOrIp,
+  normalizeSafeHttpUrl,
+  type PagePreviewMetadata,
+} from './src/lib/webSearch';
+
+const __filename = (() => {
+  try {
+    return typeof import.meta?.url === 'string' ? fileURLToPath(import.meta.url) : process.argv[1] || '';
+  } catch {
+    return process.argv[1] || '';
+  }
+})();
+const __dirname = __filename ? path.dirname(__filename) : process.cwd();
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
@@ -37,24 +62,36 @@ const IMAGE_MODEL = 'gemini-3.1-flash-lite-image';
 const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 const STT_MODEL = 'gemini-3.5-transcribe';
 
-const apiKey = process.env.GEMINI_API_KEY || '';
+function getServerApiKey(): string {
+  return (process.env.GEMINI_API_KEY || '').trim();
+}
 
-const ai = new GoogleGenAI({
-  apiKey,
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+function getAi() {
+  return new GoogleGenAI({
+    apiKey: getServerApiKey(),
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
 
-const liveAi = new GoogleGenAI({
-  apiKey,
-  apiVersion: 'v1beta',
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+function getLiveAi() {
+  return new GoogleGenAI({
+    apiKey: getServerApiKey(),
+    apiVersion: 'v1beta',
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
 
-const audioAi = new GoogleGenAI({
-  apiKey,
-  apiVersion: 'v1beta',
-  httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-});
+function getAudioAi() {
+  return new GoogleGenAI({
+    apiKey: getServerApiKey(),
+    apiVersion: 'v1beta',
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
+}
+
+function getStandardAi() {
+  return new GoogleGenAI({ apiKey: getServerApiKey() });
+}
 
 function getFriendlyGeminiError(err: unknown): { status: number; message: string; code: string } {
   const raw = err instanceof Error ? err.message : String(err);
@@ -212,9 +249,131 @@ app.use('/api', (req, res, next) => {
 
 const aiRateLimiter = createRateLimiter(18, 60_000, 'ai');
 const diagRateLimiter = createRateLimiter(6, 60_000, 'diag');
+const previewRateLimiter = createRateLimiter(30, 60_000, 'preview');
+
+// In-memory LRU-capped cache for safe URL previews (10 min TTL)
+const PREVIEW_CACHE_TTL_MS = 10 * 60_000;
+const previewCache = new Map<string, { data: PagePreviewMetadata; expiresAt: number }>();
+
+async function assertPublicHttpUrl(rawUrl: string): Promise<URL> {
+  const safe = normalizeSafeHttpUrl(rawUrl);
+  if (!safe) {
+    throw new Error('الرابط غير صالح أو غير مدعوم. استخدم رابط http:// أو https:// صحيح.');
+  }
+  const parsed = new URL(safe);
+  const host = parsed.hostname.toLowerCase();
+  if (isBlockedHostOrIp(host)) {
+    throw new Error('تم حجب هذا العنوان لأسباب أمنية (شبكة داخلية أو محلية).');
+  }
+  // Verify resolved DNS records do not point to private/loopback/metadata IPs
+  try {
+    const records = await dns.lookup(host, { all: true });
+    if (!records || records.length === 0) {
+      throw new Error('تعذر العثور على خادم هذا الموقع.');
+    }
+    for (const rec of records) {
+      if (isBlockedHostOrIp(rec.address)) {
+        throw new Error('تم حجب هذا العنوان لأسباب أمنية (يشير لشبكة داخلية).');
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('أمنية')) throw err;
+    throw new Error('تعذر الوصول إلى اسم نطاق الموقع المطلوب.');
+  }
+  return parsed;
+}
+
+async function fetchSafePagePreview(rawUrl: string, timeoutMs = 6000): Promise<PagePreviewMetadata> {
+  const safeInitial = normalizeSafeHttpUrl(rawUrl);
+  if (!safeInitial) {
+    throw new Error('الرابط غير صالح أو غير مدعوم.');
+  }
+
+  const cached = previewCache.get(safeInitial);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  let currentUrl = await assertPublicHttpUrl(safeInitial);
+  let res: Response | null = null;
+
+  for (let hop = 0; hop <= 3; hop += 1) {
+    res = await fetch(currentUrl.toString(), {
+      method: 'GET',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; SaadounSearchPreview/1.0)',
+        Accept: 'text/html,application/xhtml+xml,text/plain;q=0.8,*/*;q=0.2',
+        'Accept-Language': 'ar,en;q=0.9',
+      },
+    });
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers.get('location');
+      if (!loc || hop === 3) break;
+      const nextUrl = new URL(loc, currentUrl);
+      currentUrl = await assertPublicHttpUrl(nextUrl.toString());
+      continue;
+    }
+    break;
+  }
+
+  if (!res || !res.ok) {
+    throw new Error(`الموقع رفض المعاينة أو غير متاح حالياً (رمز ${res?.status ?? 'غير معروف'}).`);
+  }
+
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  if (!contentType.includes('text/html') && !contentType.includes('application/xhtml') && !contentType.includes('text/plain')) {
+    throw new Error('هذا الرابط لا يشير إلى صفحة ويب قابلة للمعاينة.');
+  }
+
+  // Read capped response body (max 450 KB)
+  const reader = res.body?.getReader();
+  let html = '';
+  if (reader) {
+    const decoder = new TextDecoder('utf-8', { fatal: false });
+    let totalBytes = 0;
+    const maxBytes = 450_000;
+    while (totalBytes < maxBytes) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (value) {
+        totalBytes += value.byteLength;
+        html += decoder.decode(value, { stream: true });
+      }
+    }
+    try { await reader.cancel(); } catch { /* ignore */ }
+  } else {
+    html = (await res.text()).slice(0, 450_000);
+  }
+
+  const metadata = extractPageMetadataFromHtml(html, currentUrl.toString());
+  if (previewCache.size >= 200) {
+    const firstKey = previewCache.keys().next().value;
+    if (firstKey) previewCache.delete(firstKey);
+  }
+  previewCache.set(safeInitial, { data: metadata, expiresAt: Date.now() + PREVIEW_CACHE_TTL_MS });
+  return metadata;
+}
+
+app.post('/api/search/preview', previewRateLimiter, async (req, res) => {
+  try {
+    const { url } = req.body ?? {};
+    if (typeof url !== 'string' || !url.trim()) {
+      res.status(400).json({ error: 'الرابط مطلوب لإنشاء المعاينة.' });
+      return;
+    }
+    const preview = await fetchSafePagePreview(url.trim(), 6000);
+    res.json({ ok: true, preview });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'تعذر جلب معاينة الموقع حالياً.';
+    res.status(400).json({ error: message });
+  }
+});
 
 app.get('/api/health', (_req, res) => {
-  const ready = Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
+  const ready = getServerApiKey().length > 0;
   res.json({
     ok: true,
     geminiReady: ready,
@@ -223,9 +382,10 @@ app.get('/api/health', (_req, res) => {
     liveTransport: IS_VERCEL ? 'browser-direct' : 'ws-proxy',
     database: 'Firebase Firestore (Enterprise)',
     liveModel: LIVE_MODEL,
-    chatModel: CHAT_MODEL,
+    chatModel: IS_VERCEL ? TEXT_CHAT_MODEL : CHAT_MODEL,
+    imageModel: IS_VERCEL ? GEMINI_IMAGE_FALLBACK_MODEL : IMAGE_MODEL,
     ttsModel: TTS_MODEL,
-    sttModel: STT_MODEL,
+    sttModel: IS_VERCEL ? TEXT_CHAT_MODEL : STT_MODEL,
     timestamp: new Date().toISOString(),
   });
 });
@@ -282,8 +442,10 @@ function extractSafeUiActions(rawText: string): {
 
 app.post('/api/chat', aiRateLimiter, async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({ error: 'مفتاح GEMINI_API_KEY غير متوفر في بيئة الخادم الحالية.' });
+    if (!getServerApiKey()) {
+      res.status(503).json({
+        error: 'مفتاح GEMINI_API_KEY غير متوفر في بيئة الخادم. أضف GEMINI_API_KEY أو VITE_GEMINI_API_KEY في Vercel Environment Variables ثم أعد النشر (Redeploy).',
+      });
       return;
     }
     const {
@@ -315,6 +477,9 @@ app.post('/api/chat', aiRateLimiter, async (req, res) => {
           .map((item) => ({ role: item.role, text: item.text.slice(0, 4000) }))
       : [];
 
+    const searchIntent = detectWebSearchIntent(trimmedMessage);
+    const shouldUseSearch = Boolean(enableSearch) || searchIntent.shouldSearch;
+
     const systemInstruction = buildSaadounSystemPrompt({
       robotName: typeof robotName === 'string' ? robotName.slice(0, 40) : undefined,
       userName: typeof userName === 'string' ? userName.slice(0, 80) : undefined,
@@ -323,6 +488,7 @@ app.post('/api/chat', aiRateLimiter, async (req, res) => {
       userSystemPrompt: typeof userSystemPrompt === 'string' ? userSystemPrompt.slice(0, 2000) : undefined,
       deviceContext: typeof deviceContext === 'string' ? deviceContext.slice(0, 2000) : undefined,
       voiceMode: false,
+      searchMode: shouldUseSearch,
     });
 
     // Build multimodal content blocks for current user turn
@@ -373,36 +539,158 @@ app.post('/api/chat', aiRateLimiter, async (req, res) => {
     }
     inputSteps.push({ type: 'user_input', content: currentContent });
 
-    const interaction = await ai.interactions.create({
-      model: CHAT_MODEL,
-      input:
-        inputSteps.length === 1 && currentContent.length === 1
-          ? combinedText
-          : (inputSteps as never),
-      system_instruction: systemInstruction,
-      ...(enableSearch ? { tools: [{ type: 'google_search' }] } : {}),
-      store: false,
-    });
+    const enrichTopSources = async (
+      rawList: Array<{ url: string; title?: string; snippet?: string; visited?: boolean }>
+    ) => {
+      const merged = enrichAndDedupeSources(
+        [
+          ...searchIntent.urls.map((u) => ({ url: u, visited: true })),
+          ...rawList,
+        ],
+        8
+      );
+      if (!shouldUseSearch || merged.length === 0) return merged;
+      // Enrich up to 2 top sources quickly (max 3s total) with OpenGraph image/description/price
+      const targets = merged.slice(0, 2);
+      const previews = await Promise.allSettled(
+        targets.map((s) => fetchSafePagePreview(s.url, 2800))
+      );
+      return merged.map((src, idx) => {
+        if (idx >= previews.length) return src;
+        const p = previews[idx];
+        if (p.status !== 'fulfilled') return src;
+        const meta = p.value;
+        return {
+          ...src,
+          title: meta.title || src.title,
+          snippet: src.snippet || meta.description || meta.excerpt,
+          imageUrl: meta.imageUrl || src.imageUrl,
+          price: meta.price || src.price,
+          faviconUrl: meta.faviconUrl || src.faviconUrl,
+        };
+      });
+    };
 
-    const rawText = interaction.output_text?.trim() || 'تمام يا هندسة، وصلتني رسالتك بس مفيش رد نصي واضح، جرب تسألني تاني!';
-    const { cleanText: text, actions } = extractSafeUiActions(rawText);
-    const sources: Array<{ url: string; title?: string }> = [];
-    const seenUrls = new Set<string>();
-    for (const step of interaction.steps ?? []) {
-      if (step.type === 'model_output') {
-        for (const block of step.content ?? []) {
-          if (block.type === 'text' && Array.isArray(block.annotations)) {
-            for (const ann of block.annotations) {
-              if (ann.type === 'url_citation' && ann.url && !seenUrls.has(ann.url)) {
-                seenUrls.add(ann.url);
-                sources.push({ url: ann.url, title: ann.title });
+    const runStandardChat = async () => {
+      const stdAi = getStandardAi();
+      const contents = buildGeminiContents({
+        message: trimmedMessage,
+        history: safeHistory,
+        attachments: rawAttachments as never,
+      });
+      const fallbackModels = Array.from(
+        new Set([TEXT_CHAT_MODEL, 'gemini-helium', 'gemini-flash-lite-latest', 'gemini-flash-latest', 'gemini-3-flash-preview'])
+      );
+      const callModel = async (model: string, mode: 'search_and_url' | 'search_only' | 'plain') => {
+        const tools =
+          mode === 'search_and_url'
+            ? [{ googleSearch: {} }, { urlContext: {} }]
+            : mode === 'search_only'
+              ? [{ googleSearch: {} }]
+              : undefined;
+        const response = await stdAi.models.generateContent({
+          model,
+          contents: contents as never,
+          config: {
+            systemInstruction,
+            ...(tools ? { tools } : {}),
+          } as never,
+        });
+        const rawText =
+          response.text?.trim() || 'تمام يا هندسة، وصلتني رسالتك بس مفيش رد نصي واضح، جرب تسألني تاني!';
+        const { cleanText: text, actions } = extractClientSafeUiActions(rawText);
+        const extractedSources = extractGroundingSources(response);
+        const searchQueries = extractWebSearchQueries(response);
+        const sources = await enrichTopSources(extractedSources);
+        return { text, sources, searchQueries, actions, searchUsed: shouldUseSearch && mode !== 'plain' };
+      };
+      let lastErr: unknown = null;
+      const modes: Array<'search_and_url' | 'search_only' | 'plain'> = shouldUseSearch
+        ? searchIntent.hasUrl
+          ? ['search_and_url', 'search_only', 'plain']
+          : ['search_only', 'plain']
+        : ['plain'];
+      for (const model of fallbackModels) {
+        for (const mode of modes) {
+          try {
+            return await callModel(model, mode);
+          } catch (err) {
+            lastErr = err;
+            const raw = err instanceof Error ? err.message : String(err);
+            if (/NOT_FOUND|404|no longer available/i.test(raw)) break;
+          }
+        }
+      }
+      throw lastErr || new Error('تعذر الحصول على رد من نموذج الدردشة.');
+    };
+
+    if (IS_VERCEL) {
+      const stdResult = await runStandardChat();
+      res.json(stdResult);
+      return;
+    }
+
+    try {
+      const runInteraction = async (mode: 'search_and_url' | 'search_only' | 'plain') => {
+        const tools =
+          mode === 'search_and_url'
+            ? [{ type: 'google_search' }, { type: 'url_context' }]
+            : mode === 'search_only'
+              ? [{ type: 'google_search' }]
+              : undefined;
+        return await getAi().interactions.create({
+          model: CHAT_MODEL,
+          input:
+            inputSteps.length === 1 && currentContent.length === 1
+              ? combinedText
+              : (inputSteps as never),
+          system_instruction: systemInstruction,
+          ...(tools ? { tools: tools as never } : {}),
+          store: false,
+        });
+      };
+
+      let interaction;
+      let usedSearch = false;
+      if (shouldUseSearch) {
+        try {
+          interaction = await runInteraction('search_and_url');
+          usedSearch = true;
+        } catch {
+          try {
+            interaction = await runInteraction('search_only');
+            usedSearch = true;
+          } catch {
+            interaction = await runInteraction('plain');
+          }
+        }
+      } else {
+        interaction = await runInteraction('plain');
+      }
+
+      const rawText = interaction.output_text?.trim() || 'تمام يا هندسة، وصلتني رسالتك بس مفيش رد نصي واضح، جرب تسألني تاني!';
+      const { cleanText: text, actions } = extractSafeUiActions(rawText);
+      const rawSources: Array<{ url: string; title?: string; snippet?: string }> = [];
+      for (const step of interaction.steps ?? []) {
+        if (step.type === 'model_output') {
+          for (const block of step.content ?? []) {
+            if (block.type === 'text' && Array.isArray(block.annotations)) {
+              for (const ann of block.annotations) {
+                if (ann.type === 'url_citation' && ann.url) {
+                  rawSources.push({ url: ann.url, title: ann.title });
+                }
               }
             }
           }
         }
       }
+      const sources = await enrichTopSources(rawSources);
+      res.json({ text, sources, searchQueries: [], actions, searchUsed: usedSearch });
+    } catch (primaryErr) {
+      console.warn('[/api/chat primary model failed, falling back to gemini-2.5-flash]', primaryErr instanceof Error ? primaryErr.message : primaryErr);
+      const stdResult = await runStandardChat();
+      res.json(stdResult);
     }
-    res.json({ text, sources, actions });
   } catch (err) {
     console.error('[/api/chat error]', err);
     const friendly = getFriendlyGeminiError(err);
@@ -410,11 +698,13 @@ app.post('/api/chat', aiRateLimiter, async (req, res) => {
   }
 });
 
-// Official Google Gemini Image Generation & Editing (gemini-3.1-flash-lite-image)
+// Official Google Gemini Image Generation & Editing (supports both AI Studio & Vercel standard models)
 app.post('/api/images/generate', aiRateLimiter, async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
-      res.status(503).json({ error: 'مفتاح GEMINI_API_KEY غير متوفر في بيئة الخادم الحالية.' });
+    if (!getServerApiKey()) {
+      res.status(503).json({
+        error: 'مفتاح GEMINI_API_KEY غير متوفر في بيئة الخادم. أضف GEMINI_API_KEY أو VITE_GEMINI_API_KEY في Vercel Environment Variables ثم أعد النشر (Redeploy).',
+      });
       return;
     }
     const { prompt, sourceImage, aspectRatio } = req.body ?? {};
@@ -425,6 +715,83 @@ app.post('/api/images/generate', aiRateLimiter, async (req, res) => {
     }
 
     const src = parseDataUrlImage(sourceImage);
+    const allowedRatios = new Set(['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']);
+    const safeRatio = typeof aspectRatio === 'string' && allowedRatios.has(aspectRatio) ? aspectRatio : '1:1';
+    const stdRatios = new Set(['1:1', '3:4', '4:3', '9:16', '16:9']);
+    const safeStdRatio = stdRatios.has(safeRatio) ? safeRatio : '1:1';
+
+    const runStandardImageGen = async () => {
+      const stdAi = getStandardAi();
+      // Try Imagen 3 first for pure text-to-image
+      if (!src) {
+        try {
+          const imgRes = await stdAi.models.generateImages({
+            model: IMAGEN_MODEL,
+            prompt: cleanPrompt,
+            config: {
+              numberOfImages: 1,
+              aspectRatio: safeStdRatio,
+              outputMimeType: 'image/png',
+            },
+          });
+          const generated = imgRes.generatedImages?.[0]?.image;
+          if (generated?.imageBytes) {
+            const mimeType = generated.mimeType || 'image/png';
+            return {
+              imageUrl: `data:${mimeType};base64,${generated.imageBytes}`,
+              mimeType,
+              text: 'تم رسم وتصميم الصورة بنجاح يا هندسة!',
+              model: IMAGEN_MODEL,
+            };
+          }
+        } catch (imagenErr) {
+          console.warn('[/api/images/generate imagen fallback]', imagenErr instanceof Error ? imagenErr.message : imagenErr);
+        }
+      }
+
+      const parts: Array<Record<string, unknown>> = [];
+      if (src) {
+        parts.push({ inlineData: { data: src.data, mimeType: src.mimeType } });
+      }
+      parts.push({ text: cleanPrompt });
+
+      const response = await stdAi.models.generateContent({
+        model: GEMINI_IMAGE_FALLBACK_MODEL,
+        contents: [{ role: 'user', parts }] as never,
+        config: {
+          responseModalities: [Modality.IMAGE, Modality.TEXT],
+        } as never,
+      });
+
+      const respParts = response.candidates?.[0]?.content?.parts || [];
+      let imageData = '';
+      let mimeType = 'image/png';
+      const textChunks: string[] = [];
+      for (const part of respParts) {
+        if (part.inlineData?.data && !imageData) {
+          imageData = part.inlineData.data;
+          mimeType = part.inlineData.mimeType || 'image/png';
+        } else if (typeof part.text === 'string' && part.text.trim()) {
+          textChunks.push(part.text.trim());
+        }
+      }
+      if (!imageData) {
+        throw new Error(textChunks.join(' ') || 'لم يتم إرجاع صورة من نموذج الصور.');
+      }
+      return {
+        imageUrl: `data:${mimeType};base64,${imageData}`,
+        mimeType,
+        text: textChunks.join(' ') || (src ? 'تم تعديل الصورة بنجاح يا هندسة!' : 'تم تصميم الصورة بنجاح يا هندسة!'),
+        model: GEMINI_IMAGE_FALLBACK_MODEL,
+      };
+    };
+
+    if (IS_VERCEL) {
+      const stdImg = await runStandardImageGen();
+      res.json(stdImg);
+      return;
+    }
+
     const input = src
       ? [
           { type: 'image', mime_type: src.mimeType, data: src.data },
@@ -432,59 +799,54 @@ app.post('/api/images/generate', aiRateLimiter, async (req, res) => {
         ]
       : cleanPrompt;
 
-    const allowedRatios = new Set(['1:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9']);
-    const safeRatio = typeof aspectRatio === 'string' && allowedRatios.has(aspectRatio) ? aspectRatio : '1:1';
+    try {
+      const interaction = await getAi().interactions.create({
+        model: IMAGE_MODEL,
+        input: input as never,
+        response_format: {
+          type: 'image',
+          ...(src ? {} : { aspect_ratio: safeRatio }),
+        } as never,
+        store: false,
+      });
 
-    const interaction = await ai.interactions.create({
-      model: IMAGE_MODEL,
-      input: input as never,
-      response_format: {
-        type: 'image',
-        ...(src ? {} : { aspect_ratio: safeRatio }),
-      } as never,
-      store: false,
-    });
-
-    // Prefer convenience property, then fallback-scan model_output steps per SDK contract
-    let outImg: { data?: string; mime_type?: string } | undefined = interaction.output_image;
-    if (!outImg?.data) {
-      for (const step of interaction.steps ?? []) {
-        if (step.type === 'model_output') {
-          for (const block of step.content ?? []) {
-            if (block.type === 'image' && block.data) {
-              outImg = { data: block.data, mime_type: block.mime_type };
-              break;
+      let outImg: { data?: string; mime_type?: string } | undefined = interaction.output_image;
+      if (!outImg?.data) {
+        for (const step of interaction.steps ?? []) {
+          if (step.type === 'model_output') {
+            for (const block of step.content ?? []) {
+              if (block.type === 'image' && block.data) {
+                outImg = { data: block.data, mime_type: block.mime_type };
+                break;
+              }
             }
           }
+          if (outImg?.data) break;
         }
-        if (outImg?.data) break;
       }
-    }
 
-    if (!outImg?.data) {
-      const modelNote = interaction.output_text?.trim();
-      res.status(502).json({
-        error:
-          modelNote ||
-          'لم يتم إرجاع صورة من نموذج الصور هذه المرة. تأكد من أن مفتاح Gemini API مفعّل عليه الفوترة (Paid Tier) في Settings > Secrets أو جرّب وصفاً مختلفاً.',
-        code: 'NO_IMAGE_RETURNED',
+      if (!outImg?.data) {
+        throw new Error(interaction.output_text?.trim() || 'NO_IMAGE_RETURNED');
+      }
+      const mimeType = outImg.mime_type || 'image/png';
+      res.json({
+        imageUrl: `data:${mimeType};base64,${outImg.data}`,
+        mimeType,
+        text: interaction.output_text?.trim() || (src ? 'تم تعديل الصورة بنجاح يا هندسة!' : 'تم تصميم الصورة بنجاح يا هندسة!'),
+        model: IMAGE_MODEL,
       });
-      return;
+    } catch (primaryErr) {
+      console.warn('[/api/images/generate primary model failed, falling back]', primaryErr instanceof Error ? primaryErr.message : primaryErr);
+      const stdImg = await runStandardImageGen();
+      res.json(stdImg);
     }
-    const mimeType = outImg.mime_type || 'image/png';
-    res.json({
-      imageUrl: `data:${mimeType};base64,${outImg.data}`,
-      mimeType,
-      text: interaction.output_text?.trim() || (src ? 'تم تعديل الصورة بنجاح يا هندسة!' : 'تم تصميم الصورة بنجاح يا هندسة!'),
-      model: IMAGE_MODEL,
-    });
   } catch (err) {
     const raw = err instanceof Error ? err.message : String(err);
     console.error('[/api/images/generate error]', raw);
     const friendly = getFriendlyGeminiError(err);
     if (friendly.code === 'QUOTA_EXCEEDED' || friendly.code === 'AUTH_OR_KEY_ERROR' || friendly.code === 'MODEL_UNAVAILABLE') {
       res.status(friendly.status).json({
-        error: `توليد وتعديل الصور يحتاج مفتاح Gemini API مفعّل عليه الفوترة (Paid Tier) لنموذج ${IMAGE_MODEL} في Settings > Secrets. (${friendly.message})`,
+        error: `تعذر توليد الصورة: ${friendly.message} تأكد أن مفتاح Gemini API صالح ومفعّل عليه توليد الصور (Paid Tier أو حصة متاحة).`,
         code: friendly.code,
       });
       return;
@@ -510,7 +872,7 @@ app.post('/api/tts', aiRateLimiter, async (req, res) => {
       .trim()
       .slice(0, 1800);
 
-    const interaction = await audioAi.interactions.create({
+    const interaction = await getAudioAi().interactions.create({
       model: TTS_MODEL,
       input: [
         {
@@ -542,10 +904,10 @@ app.post('/api/tts', aiRateLimiter, async (req, res) => {
   }
 });
 
-// Official Google Cloud STT via Gemini Interactions API (explicit consent required)
+// Official Google Cloud STT via Gemini (fallback to gemini-2.5-flash on Vercel)
 app.post('/api/stt', aiRateLimiter, async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getServerApiKey()) {
       res.status(503).json({ error: 'مفتاح GEMINI_API_KEY غير متوفر حالياً في بيئة الخادم.' });
       return;
     }
@@ -560,17 +922,42 @@ app.post('/api/stt', aiRateLimiter, async (req, res) => {
       return;
     }
 
-    const interaction = await audioAi.interactions.create({
-      model: STT_MODEL,
-      input: [
-        { type: 'audio', mime_type: audio.mimeType, data: audio.data },
-        { type: 'text', text: 'فرّغ الكلام العربي بدقة كنص فقط دون أي إضافات أو تعليقات.' },
-      ] as never,
-      store: false,
-    });
+    const runStdStt = async () => {
+      const response = await getStandardAi().models.generateContent({
+        model: TEXT_CHAT_MODEL,
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              { inlineData: { data: audio.data, mimeType: audio.mimeType } },
+              { text: 'فرّغ الكلام العربي بدقة كنص فقط دون أي إضافات أو تعليقات.' },
+            ],
+          },
+        ] as never,
+      });
+      return { transcript: response.text?.trim() || '', model: TEXT_CHAT_MODEL };
+    };
 
-    const transcript = interaction.output_text?.trim() || '';
-    res.json({ transcript, model: STT_MODEL });
+    if (IS_VERCEL) {
+      res.json(await runStdStt());
+      return;
+    }
+
+    try {
+      const interaction = await getAudioAi().interactions.create({
+        model: STT_MODEL,
+        input: [
+          { type: 'audio', mime_type: audio.mimeType, data: audio.data },
+          { type: 'text', text: 'فرّغ الكلام العربي بدقة كنص فقط دون أي إضافات أو تعليقات.' },
+        ] as never,
+        store: false,
+      });
+
+      const transcript = interaction.output_text?.trim() || '';
+      res.json({ transcript, model: STT_MODEL });
+    } catch {
+      res.json(await runStdStt());
+    }
   } catch (err) {
     console.error('[/api/stt error]', err instanceof Error ? err.message : 'unknown');
     const friendly = getFriendlyGeminiError(err);
@@ -581,7 +968,7 @@ app.post('/api/stt', aiRateLimiter, async (req, res) => {
 // On-demand single-frame Google Vision analysis (explicit consent required, zero storage)
 app.post('/api/vision/guard', aiRateLimiter, async (req, res) => {
   try {
-    if (!process.env.GEMINI_API_KEY) {
+    if (!getServerApiKey()) {
       res.status(503).json({ error: 'مفتاح GEMINI_API_KEY غير متوفر حالياً في بيئة الخادم.' });
       return;
     }
@@ -605,30 +992,48 @@ app.post('/api/vision/guard', aiRateLimiter, async (req, res) => {
     inputParts.push({ type: 'image', mime_type: liveImg.mimeType, data: liveImg.data });
     inputParts.push({ type: 'text', text: promptText });
 
-    const interaction = await ai.interactions.create({
-      model: CHAT_MODEL,
-      input: inputParts as never,
-      system_instruction: `أنت نظام وصف المشهد المرئي الاختياري للمساعد الذكي (${guardActive ? 'وضع الانتباه' : 'تحليل عند الطلب'}). لا تحفظ أي صور. أعد النتيجة بتنسيق JSON دقيق فقط.`,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            personDetected: { type: 'boolean' },
-            recognized: { type: 'boolean' },
-            isDeveloper: { type: 'boolean' },
-            alertLevel: { type: 'string', enum: ['safe', 'welcome', 'warning', 'alert'] },
-            greeting: { type: 'string' },
-            description: { type: 'string' },
+    let rawJson = '{}';
+    let usedModel = CHAT_MODEL;
+    if (IS_VERCEL) {
+      usedModel = TEXT_CHAT_MODEL;
+      const parts: Array<Record<string, unknown>> = [];
+      if (refImg) parts.push({ inlineData: { data: refImg.data, mimeType: refImg.mimeType } });
+      parts.push({ inlineData: { data: liveImg.data, mimeType: liveImg.mimeType } });
+      parts.push({ text: promptText });
+      const response = await getStandardAi().models.generateContent({
+        model: TEXT_CHAT_MODEL,
+        contents: [{ role: 'user', parts }] as never,
+        config: {
+          systemInstruction: `أنت نظام وصف المشهد المرئي الاختياري للمساعد الذكي (${guardActive ? 'وضع الانتباه' : 'تحليل عند الطلب'}). لا تحفظ أي صور. أعد النتيجة بتنسيق JSON دقيق فقط بالحقول personDetected, recognized, isDeveloper, alertLevel, greeting, description.`,
+          responseMimeType: 'application/json',
+        } as never,
+      });
+      rawJson = response.text?.trim() || '{}';
+    } else {
+      const interaction = await getAi().interactions.create({
+        model: CHAT_MODEL,
+        input: inputParts as never,
+        system_instruction: `أنت نظام وصف المشهد المرئي الاختياري للمساعد الذكي (${guardActive ? 'وضع الانتباه' : 'تحليل عند الطلب'}). لا تحفظ أي صور. أعد النتيجة بتنسيق JSON دقيق فقط.`,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              personDetected: { type: 'boolean' },
+              recognized: { type: 'boolean' },
+              isDeveloper: { type: 'boolean' },
+              alertLevel: { type: 'string', enum: ['safe', 'welcome', 'warning', 'alert'] },
+              greeting: { type: 'string' },
+              description: { type: 'string' },
+            },
+            required: ['personDetected', 'recognized', 'isDeveloper', 'alertLevel', 'greeting', 'description'],
           },
-          required: ['personDetected', 'recognized', 'isDeveloper', 'alertLevel', 'greeting', 'description'],
         },
-      },
-      store: false,
-    });
-
-    const rawJson = interaction.output_text?.trim() || '{}';
+        store: false,
+      });
+      rawJson = interaction.output_text?.trim() || '{}';
+    }
     let parsed: Record<string, unknown> = {};
     try {
       parsed = JSON.parse(rawJson) as Record<string, unknown>;
@@ -643,7 +1048,7 @@ app.post('/api/vision/guard', aiRateLimiter, async (req, res) => {
       alertLevel: parsed.alertLevel === 'welcome' || parsed.alertLevel === 'warning' || parsed.alertLevel === 'alert' ? parsed.alertLevel : 'safe',
       greeting: String(parsed.greeting || 'تم تحليل المشهد المطلوب بنجاح.'),
       description: String(parsed.description || 'لم يتم تخزين الصورة بعد التحليل.'),
-      model: CHAT_MODEL,
+      model: usedModel,
     });
   } catch (err) {
     console.error('[/api/vision/guard error]', err instanceof Error ? err.message : 'unknown');
@@ -676,7 +1081,7 @@ app.post('/api/diagnostics/live', diagRateLimiter, async (req, res) => {
   const started = Date.now();
   try {
     if (target === 'tts') {
-      const interaction = await audioAi.interactions.create({
+      const interaction = await getAudioAi().interactions.create({
         model: TTS_MODEL,
         input: [{ type: 'text', text: 'اختبار صوتي قصير' }],
         response_format: { type: 'audio' },
@@ -697,7 +1102,26 @@ app.post('/api/diagnostics/live', diagRateLimiter, async (req, res) => {
       return;
     }
 
-    const interaction = await ai.interactions.create({
+    if (IS_VERCEL) {
+      const response = await getStandardAi().models.generateContent({
+        model: TEXT_CHAT_MODEL,
+        contents: 'أجب بكلمة واحدة فقط: جاهز',
+      });
+      const ok = Boolean(response.text && response.text.trim().length > 0);
+      res.json({
+        ok,
+        target: 'chat',
+        model: TEXT_CHAT_MODEL,
+        status: ok ? 200 : 502,
+        latencyMs: Date.now() - started,
+        timestamp,
+        summary: ok ? 'تم الاتصال بنموذج Google Gemini النصي بنجاح.' : 'تم الرد بدون نص واضح.',
+        suggestion: ok ? 'الخدمة جاهزة للاستخدام.' : 'راجع صلاحيات المفتاح أو الحصة المتاحة.',
+      });
+      return;
+    }
+
+    const interaction = await getAi().interactions.create({
       model: CHAT_MODEL,
       input: 'أجب بكلمة واحدة فقط: جاهز',
       store: false,
@@ -733,6 +1157,34 @@ app.post('/api/diagnostics/live', diagRateLimiter, async (req, res) => {
   }
 });
 
+// Always return JSON for unknown /api/* routes and Express errors (body-parser 413/400 etc.)
+app.all('/api/*', (_req, res) => {
+  res.status(404).json({ error: 'مسار الخدمة المطلوب غير موجود.' });
+});
+
+app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (!req.path.startsWith('/api')) {
+    next(err);
+    return;
+  }
+  const e = err as { status?: number; statusCode?: number; type?: string; message?: string };
+  const status = e?.status || e?.statusCode || 500;
+  if (e?.type === 'entity.too.large' || status === 413) {
+    res.status(413).json({
+      error: 'حجم الصورة أو الملف كبير جداً على الخادم. جرّب صورة أصغر أو فعّل VITE_GEMINI_API_KEY على Vercel للتشغيل المباشر من المتصفح.',
+    });
+    return;
+  }
+  if (e?.type === 'entity.parse.failed') {
+    res.status(400).json({ error: 'صيغة الطلب المرسلة غير صالحة.' });
+    return;
+  }
+  console.error('[Express /api error]', e?.message || err);
+  res.status(status >= 400 && status < 600 ? status : 500).json({
+    error: 'حصل خطأ في الخادم أثناء معالجة الطلب. حاول مرة أخرى أو راجع إعدادات مفاتيح Gemini.',
+  });
+});
+
 function setupWebSocketServer(server: http.Server) {
   const wss = new WebSocketServer({
     server,
@@ -743,7 +1195,7 @@ function setupWebSocketServer(server: http.Server) {
   });
 
   wss.on('connection', (clientWs: WebSocket) => {
-    let liveSession: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+    let liveSession: Awaited<ReturnType<ReturnType<typeof getLiveAi>['live']['connect']>> | null = null;
     let sessionReady = false;
     let closed = false;
 
@@ -802,7 +1254,7 @@ function setupWebSocketServer(server: http.Server) {
             deviceContext: latestDeviceContext,
             voiceMode: true,
           });
-          liveSession = await liveAi.live.connect({
+          liveSession = await getLiveAi().live.connect({
             model: LIVE_MODEL,
             config: {
               responseModalities: [Modality.AUDIO],

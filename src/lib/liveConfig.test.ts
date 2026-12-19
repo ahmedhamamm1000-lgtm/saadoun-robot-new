@@ -74,9 +74,29 @@ test('parseControlAppToolCall truncates overly long strings', () => {
   assert.equal(typeof res.button?.value === 'string' && res.button.value.length, 200);
 });
 
-test('buildLiveToolDeclarations returns control_app and get_device_info', () => {
+test('parseControlAppToolCall allows generate_or_edit_image and send_chat_message with longer values', () => {
+  const img = parseControlAppToolCall({
+    action: 'generate_or_edit_image',
+    target: '16:9',
+    value: 'p'.repeat(450),
+  });
+  assert.equal(img.button?.action, 'generate_or_edit_image');
+  assert.equal(img.button?.target, '16:9');
+  assert.equal(typeof img.button?.value === 'string' && img.button.value.length, 450);
+
+  const chat = parseControlAppToolCall({
+    action: 'send_chat_message',
+    target: 'post',
+    value: 'مرحباً من الصوت',
+  });
+  assert.equal(chat.button?.action, 'send_chat_message');
+  assert.equal(chat.button?.target, 'post');
+  assert.equal(chat.button?.value, 'مرحباً من الصوت');
+});
+
+test('buildLiveToolDeclarations returns control_app, generate_or_edit_image, send_chat_message, and get_device_info', () => {
   const tools = buildLiveToolDeclarations({ OBJECT: 'OBJECT', STRING: 'STRING' });
   assert.equal(tools.length, 1);
   const names = tools[0].functionDeclarations.map((fn) => fn.name);
-  assert.deepEqual(names, ['control_app', 'get_device_info']);
+  assert.deepEqual(names, ['control_app', 'generate_or_edit_image', 'send_chat_message', 'get_device_info']);
 });

@@ -5,6 +5,7 @@ import {
   detectImageGenerationIntent,
   extractSafeUiActions,
   mergeConversationMessages,
+  parseApiResponseText,
   parseDataUrl,
   stripHeavyMediaForLocalStorage,
 } from './geminiHelpers';
@@ -30,6 +31,11 @@ test('detectImageGenerationIntent matches Arabic and English draw/image prompts'
     isImageRequest: true,
     prompt: 'روبوت مصري ذكي',
   });
+  assert.deepEqual(detectImageGenerationIntent('اصنعلي صورة قطة في القاهرة'), {
+    isImageRequest: true,
+    prompt: 'قطة في القاهرة',
+  });
+  assert.equal(detectImageGenerationIntent('اقرا الكلام اللي فيها').isImageRequest, false);
   assert.deepEqual(detectImageGenerationIntent('draw a futuristic Cairo skyline'), {
     isImageRequest: true,
     prompt: 'a futuristic Cairo skyline',
@@ -140,4 +146,50 @@ test('stripHeavyMediaForLocalStorage drops large base64 strings while preserving
   assert.equal(stripped[0].generatedImageUrl, null);
   assert.equal(stripped[0].attachments?.[0].dataUrl, undefined);
   assert.equal(stripped[0].attachments?.[0].name, 'big.png');
+});
+
+test('parseApiResponseText safely handles Vercel plain-text errors and valid JSON', () => {
+  const vercel500 = parseApiResponseText('A server error has occurred\n\nFUNCTION_INVOCATION_FAILED', 500, false, 'fallback');
+  assert.equal(vercel500.ok, false);
+  assert.ok(vercel500.error?.includes('Vercel'));
+  assert.ok(!vercel500.error?.includes('Unexpected token'));
+
+  const payload413 = parseApiResponseText('Request Entity Too Large', 413, false, 'fallback');
+  assert.equal(payload413.ok, false);
+  assert.ok(payload413.error?.includes('حجم الصورة'));
+
+  const notFound = parseApiResponseText('<html>404</html>', 404, false, 'fallback');
+  assert.equal(notFound.ok, false);
+  assert.ok(notFound.error?.includes('/api'));
+
+  const timeout = parseApiResponseText('FUNCTION_INVOCATION_TIMEOUT', 504, false, 'fallback');
+  assert.equal(timeout.ok, false);
+  assert.ok(timeout.error?.includes('Timeout'));
+
+  const jsonErr = parseApiResponseText(JSON.stringify({ error: 'مفتاح غير صالح' }), 403, false, 'fallback');
+  assert.equal(jsonErr.ok, false);
+  assert.equal(jsonErr.error, 'مفتاح غير صالح');
+
+  const jsonOk = parseApiResponseText<{ text: string }>(JSON.stringify({ text: 'أهلاً' }), 200, true, 'fallback');
+  assert.equal(jsonOk.ok, true);
+  assert.equal(jsonOk.data?.text, 'أهلاً');
+});
+
+test('buildGeminiContents handles Arabic OCR image reading prompt with inlineData', () => {
+  const contents = buildGeminiContents({
+    message: 'اقرا الكلام اللي فيها',
+    history: [],
+    attachments: [
+      {
+        id: 'img1',
+        kind: 'image',
+        name: 'receipt.jpg',
+        mimeType: 'image/jpeg',
+        dataUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+      },
+    ],
+  });
+  assert.equal(contents.length, 1);
+  assert.deepEqual(contents[0].parts[0], { inlineData: { data: '/9j/4AAQ', mimeType: 'image/jpeg' } });
+  assert.equal(contents[0].parts[1].text, 'اقرا الكلام اللي فيها');
 });

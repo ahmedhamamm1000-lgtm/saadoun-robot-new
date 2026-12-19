@@ -49,7 +49,7 @@ import {
   TtsProvider,
 } from '../types';
 import { ALL_FILES_ACCEPT, readAnyFileAsAttachment } from '../lib/fileReader';
-import { detectImageGenerationIntent } from '../lib/geminiHelpers';
+import { detectImageGenerationIntent, safeReadApiJson } from '../lib/geminiHelpers';
 import { isClientGeminiConfigured, transcribeAudioClient } from '../lib/geminiClient';
 import { SaadounFace } from './SaadounFace';
 import {
@@ -57,6 +57,8 @@ import {
   ImageGenerationProgressCard,
   PendingImageGenState,
 } from './ImageGenerationCard';
+import { SearchResultsCard } from './SearchResultsCard';
+import { detectWebSearchIntent } from '../lib/webSearch';
 
 interface ChatPanelProps {
   robotName: string;
@@ -72,6 +74,7 @@ interface ChatPanelProps {
   reviewTranscriptBeforeSend: boolean;
   googleSttConsentAccepted: boolean;
   chatError: string | null;
+  onDismissError?: () => void;
   creditsLabel?: string;
   userAvatarUrl: string | null;
   robotAvatarUrl: string | null;
@@ -91,6 +94,13 @@ interface ChatPanelProps {
     badge?: string;
     linkLabel?: string;
     linkUrl?: string;
+  }>;
+  customChatButtons?: Array<{
+    id: string;
+    label: string;
+    action: 'tab' | 'url' | 'prompt';
+    target: string;
+    style: 'primary' | 'glass' | 'emerald' | 'amber';
   }>;
   floatingFaceOpen: boolean;
   isRecordingScreen: boolean;
@@ -117,10 +127,10 @@ interface ChatPanelProps {
 
 function getDefaultQuickPrompts(robotName: string): string[] {
   return [
+    'ابحث عن سعر آيفون 16 في مصر مع الرابط والمعاينة',
+    'ادخل على موقع wikipedia.org ولخصلي عن الذكاء الاصطناعي',
     `مين اللي طورك وصممك يا ${robotName}؟`,
-    'البس نظارة ذكية وحول للوضع الفاتح',
     'البطارية عندي كام في المية دلوقتي؟',
-    'اشرحلي توصيل L298N مع ESP32 باختصار',
   ];
 }
 
@@ -181,6 +191,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   reviewTranscriptBeforeSend,
   googleSttConsentAccepted,
   chatError,
+  onDismissError,
   creditsLabel,
   userAvatarUrl,
   robotAvatarUrl,
@@ -194,6 +205,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   quickPrompts,
   showQuickPrompts = true,
   customChatSections = [],
+  customChatButtons = [],
   floatingFaceOpen,
   isRecordingScreen,
   onToggleFloatingFace,
@@ -224,6 +236,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const [isRecording, setIsRecording] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [activeSearchLabel, setActiveSearchLabel] = useState<string | null>(null);
 
   // Conversation history manager state
   const [searchQuery, setSearchQuery] = useState('');
@@ -324,6 +337,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     const trimmed = input.trim();
     if (isSending || isGeneratingImage) return;
     if (!trimmed && attachments.length === 0) return;
+    setVoiceNotice(null);
 
     if (imageGenMode) {
       if (!trimmed) {
@@ -351,9 +365,25 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
     }
 
     const toSend = attachments;
+    const intent = detectWebSearchIntent(trimmed);
+    if (enableSearch || intent.shouldSearch) {
+      setActiveSearchLabel(
+        intent.hasUrl
+          ? 'جاري دخول الموقع وقراءة المحتوى...'
+          : intent.isPriceQuery
+            ? 'جاري البحث عن الأسعار والروابط...'
+            : 'جاري البحث في الويب وجمع المصادر...'
+      );
+    } else {
+      setActiveSearchLabel(null);
+    }
     setInput('');
     setAttachments([]);
-    await onSendMessage(trimmed, toSend);
+    try {
+      await onSendMessage(trimmed, toSend);
+    } finally {
+      setActiveSearchLabel(null);
+    }
   };
 
   const handleUseImageForEdit = (dataUrl: string, suggestedPrompt?: string) => {
@@ -514,8 +544,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ audioBase64: base64, mimeType: blob.type || 'audio/webm', consentAccepted: true }),
             });
-            const data = await res.json();
-            if (!res.ok) throw new Error(data.error || 'تعذر تفريغ الصوت عبر Google STT.');
+            const data = await safeReadApiJson<{ transcript?: string; error?: string }>(
+              res,
+              'تعذر تفريغ الصوت عبر Google STT.'
+            );
             transcript = String(data.transcript || '').trim();
           }
           if (!transcript) setVoiceNotice('لم يُلتقط كلام واضح.');
@@ -856,29 +888,19 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             <button
               type="button"
               onClick={onToggleSearch}
+              title={enableSearch ? 'محرك البحث الحي ودخول المواقع مفعّل (اضغط للإيقاف)' : 'تفعيل محرك البحث الحي ودخول المواقع'}
               className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition-colors min-h-[34px] whitespace-nowrap ${
                 enableSearch ? 'bg-sky-400/20 border border-sky-400/35 text-sky-200' : 'glass-button text-slate-300'
               }`}
             >
-              <Globe className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{enableSearch ? 'بحث حي' : 'بحث'}</span>
+              <Globe className={`w-3.5 h-3.5 ${enableSearch ? 'text-sky-300' : ''}`} />
+              <span className="hidden sm:inline">{enableSearch ? 'بحث حي مفعّل' : 'بحث'}</span>
             </button>
           </div>
         </div>
 
         {/* Messages area */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
-          {(chatError || voiceNotice) && (
-            <div className="flex items-start gap-2 rounded-2xl bg-red-500/12 border border-red-400/30 px-4 py-2.5 text-xs text-red-200">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span className="flex-1">{voiceNotice || chatError}</span>
-              {voiceNotice && (
-                <button type="button" onClick={() => setVoiceNotice(null)} aria-label="إغلاق">
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          )}
 
           {messages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center py-8">
@@ -914,6 +936,38 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       )}
                     </div>
                   ))}
+                </div>
+              )}
+              {customChatButtons.length > 0 && (
+                <div className="flex flex-wrap items-center justify-center gap-2 mb-5 max-w-xl">
+                  {customChatButtons.map((btn) => {
+                    const cls =
+                      btn.style === 'primary'
+                        ? 'bg-sky-400 text-slate-950 hover:bg-sky-300'
+                        : btn.style === 'emerald'
+                          ? 'bg-emerald-400 text-slate-950 hover:bg-emerald-300'
+                          : btn.style === 'amber'
+                            ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                            : 'glass-button text-slate-100 hover:text-white';
+                    return (
+                      <button
+                        key={btn.id}
+                        type="button"
+                        onClick={() => {
+                          if (btn.action === 'url' && isSafeHttpUrl(btn.target)) {
+                            onExecuteAction({ label: btn.label, action: 'open_url', target: btn.target, autoRun: false });
+                          } else if (btn.action === 'tab') {
+                            onExecuteAction({ label: btn.label, action: 'navigate', target: btn.target, autoRun: true });
+                          } else if (btn.action === 'prompt') {
+                            void onSendMessage(btn.target);
+                          }
+                        }}
+                        className={`rounded-2xl px-4 py-2 text-xs font-bold transition-colors min-h-[40px] ${cls}`}
+                      >
+                        {btn.label}
+                      </button>
+                    );
+                  })}
                 </div>
               )}
               {showQuickPrompts && (
@@ -1054,25 +1108,13 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                       </div>
                     )}
 
-                    {/* Web grounding citations */}
+                    {/* Rich web search result cards with live preview */}
                     {!isUser && msg.sources && msg.sources.length > 0 && (
-                      <div className="pt-2 border-t border-white/[0.08] flex flex-wrap gap-x-4 gap-y-1.5">
-                        {msg.sources
-                          .filter((s): s is CitationSource => Boolean(s?.url && isSafeHttpUrl(s.url)))
-                          .slice(0, 4)
-                          .map((src, i) => (
-                            <a
-                              key={i}
-                              href={src.url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 text-[11px] text-sky-300 hover:text-sky-200 underline underline-offset-4"
-                            >
-                              <ExternalLink className="w-3 h-3 shrink-0" />
-                              <span className="truncate max-w-[180px]">{src.title || src.url}</span>
-                            </a>
-                          ))}
-                      </div>
+                      <SearchResultsCard
+                        sources={msg.sources}
+                        searchQueries={msg.searchQueries}
+                        messageId={msg.id}
+                      />
                     )}
 
                     {!isUser && (
@@ -1130,7 +1172,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 </div>
               </div>
               <div className="glass-surface rounded-3xl px-4 py-3 flex items-center gap-3">
-                <span className="text-xs font-semibold text-sky-200">{`جاري التفكير...`}</span>
+                {activeSearchLabel && <Globe className="w-4 h-4 text-sky-300 animate-spin [animation-duration:3s] shrink-0" />}
+                <span className="text-xs font-semibold text-sky-200">
+                  {activeSearchLabel || 'جاري التفكير...'}
+                </span>
                 <span className="inline-flex items-center gap-1" aria-hidden="true">
                   <span className="w-1.5 h-1.5 rounded-full bg-sky-300 animate-bounce [animation-delay:-0.2s]" />
                   <span className="w-1.5 h-1.5 rounded-full bg-sky-300 animate-bounce [animation-delay:-0.1s]" />
@@ -1141,6 +1186,28 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
           )}
           <div ref={endRef} />
         </div>
+
+        {/* Pinned error banner — always visible above the composer even when scrolled down */}
+        {(chatError || voiceNotice) && (
+          <div
+            role="alert"
+            className="mx-3 mt-2 flex items-start gap-2 rounded-2xl bg-red-500/15 border border-red-400/35 px-3.5 py-2.5 text-xs text-red-100 shrink-0"
+          >
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
+            <span className="flex-1 leading-relaxed">{voiceNotice || chatError}</span>
+            <button
+              type="button"
+              onClick={() => {
+                if (voiceNotice) setVoiceNotice(null);
+                else onDismissError?.();
+              }}
+              className="text-red-200 hover:text-white p-0.5"
+              aria-label="إغلاق التنبيه"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Pending attachments preview + Image Gen Mode bar */}
         {(attachments.length > 0 || imageGenMode) && (
@@ -1273,7 +1340,9 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                 ? attachments.some((a) => a.kind === 'image')
                   ? 'اكتب التعديل المطلوب على الصورة...'
                   : 'اوصف الصورة اللي عايز اصممهالك...'
-                : `اكتب رسالتك لـ ${robotName} أو ارفع صورة/ملف...`
+                : enableSearch
+                  ? `ابحث عن أي حاجة أو الصق رابط موقع عشان ${robotName} يدخله ويجيبلك التفاصيل...`
+                  : `اكتب رسالتك لـ ${robotName} أو ارفع صورة/ملف...`
             }
             className="flex-1 min-w-0 bg-white/[0.05] border border-white/[0.1] rounded-2xl px-3.5 py-2.5 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-sky-400/50 transition-colors min-h-[44px]"
           />

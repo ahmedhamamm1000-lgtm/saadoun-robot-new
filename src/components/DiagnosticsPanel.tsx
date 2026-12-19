@@ -17,6 +17,7 @@ import {
 import { DiagnosticResult, LocalCommand, SyncQueueItem } from '../types';
 import { ACTION_LABELS, BUILTIN_COMMANDS } from '../lib/commands';
 import { isIndexedDbSupported } from '../lib/indexedDb';
+import { safeReadApiJson } from '../lib/geminiHelpers';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface DiagnosticsPanelProps {
@@ -127,7 +128,7 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
     const start = Date.now();
     try {
       const res = await fetch('/api/health');
-      const data = (await res.json()) as HealthInfo;
+      const data = await safeReadApiJson<HealthInfo>(res, 'تعذر قراءة حالة الخادم.');
       setHealthInfo(data);
       checks.push({
         id: 'local_health',
@@ -278,7 +279,15 @@ export const DiagnosticsPanel: React.FC<DiagnosticsPanelProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ target, confirmedCostWarning: true }),
       });
-      const data = await res.json();
+      const data = await safeReadApiJson<{
+        ok?: boolean;
+        timestamp?: string;
+        latencyMs?: number;
+        summary?: string;
+        error?: string;
+        model?: string;
+        suggestion?: string;
+      }>(res, 'تعذر تنفيذ الفحص الحي.');
       const row: DiagnosticResult = {
         id: `live_${target}`,
         name: target === 'chat' ? 'فحص حي: Google Gemini النصي' : 'فحص حي: Google TTS',

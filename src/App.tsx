@@ -113,6 +113,7 @@ import {
   detectImageGenerationIntent,
   mergeConversationMessages,
   safeParseJsonArray,
+  safeReadApiJson,
   stripHeavyMediaForLocalStorage,
 } from './lib/geminiHelpers';
 import {
@@ -120,6 +121,8 @@ import {
   parseSiteOverrides,
   resolveEffectiveRobotName,
 } from './lib/siteConfig';
+import { ADMIN_CUSTOM_CSS_ELEMENT_ID, sanitizeAdminCss } from './lib/siteCodeStudio';
+import { detectWebSearchIntent, serializeSourcesForFirestore } from './lib/webSearch';
 import { ESP32_SAADOUN_SKETCH } from './lib/esp32Sketch';
 import { useLiveAudio } from './hooks/useLiveAudio';
 import { usePiP } from './hooks/usePiP';
@@ -468,7 +471,33 @@ export default function App() {
     } else {
       root.style.fontSize = '';
     }
-  }, [siteOverrides.bgColorHex, siteOverrides.fontScale, siteOverrides.primaryAccentHex]);
+    if (siteOverrides.buttonRadiusPx !== null && Number.isFinite(siteOverrides.buttonRadiusPx)) {
+      root.style.setProperty('--btn-radius', `${siteOverrides.buttonRadiusPx}px`);
+    } else {
+      root.style.removeProperty('--btn-radius');
+    }
+    if (siteOverrides.cardBlurPx !== null && Number.isFinite(siteOverrides.cardBlurPx)) {
+      root.style.setProperty('--card-blur', `${siteOverrides.cardBlurPx}px`);
+    } else {
+      root.style.removeProperty('--card-blur');
+    }
+  }, [siteOverrides.bgColorHex, siteOverrides.buttonRadiusPx, siteOverrides.cardBlurPx, siteOverrides.fontScale, siteOverrides.primaryAccentHex]);
+
+  // Apply sanitized live CSS rules written or edited via Admin AI Site Code Studio
+  useEffect(() => {
+    const css = siteOverrides.customCssEnabled ? sanitizeAdminCss(siteOverrides.customCss) : '';
+    let styleEl = document.getElementById(ADMIN_CUSTOM_CSS_ELEMENT_ID) as HTMLStyleElement | null;
+    if (!css) {
+      if (styleEl) styleEl.remove();
+      return;
+    }
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = ADMIN_CUSTOM_CSS_ELEMENT_ID;
+      document.head.appendChild(styleEl);
+    }
+    styleEl.textContent = css;
+  }, [siteOverrides.customCss, siteOverrides.customCssEnabled]);
 
   // Persist local preferences safely
   useEffect(() => {
@@ -511,7 +540,7 @@ export default function App() {
       setServerReady(true);
     } else {
       fetch('/api/health')
-        .then((r) => (r.ok ? r.json() : Promise.reject(new Error('unavailable'))))
+        .then((r) => safeReadApiJson<{ geminiReady?: boolean }>(r, 'unavailable'))
         .then((data) => setServerReady(Boolean(data.geminiReady)))
         .catch(() => setServerReady(false));
     }
@@ -630,7 +659,7 @@ export default function App() {
             : '';
         const sourcesJson =
           msg.sources && msg.sources.length > 0
-            ? JSON.stringify(msg.sources.slice(0, 8)).slice(0, 7800)
+            ? serializeSourcesForFirestore(msg.sources) || ''
             : '';
         const actionsJson =
           msg.actions && msg.actions.length > 0
@@ -824,6 +853,9 @@ export default function App() {
   const executeAiActionRef = useRef<(act: AIActionButton) => void>(() => undefined);
   const handleAddMemoryRef = useRef<(content: string, category: MemoryFact['category']) => Promise<void>>(async () => undefined);
   const handleGenerateAvatarRef = useRef<(prompt: string) => Promise<void>>(async () => undefined);
+  const handleGenerateImageRef = useRef<(prompt: string, aspectRatio?: string) => Promise<void>>(async () => undefined);
+  const handleSendChatRef = useRef<(text: string) => Promise<void>>(async () => undefined);
+  const handlePostAssistantMessageRef = useRef<(text: string) => void>(() => undefined);
 
   // Live Audio Hook (Gemini 4 Live with Barge-in, Function Calling & Real-Time Lip-Sync)
   const live = useLiveAudio({
@@ -1121,7 +1153,7 @@ export default function App() {
         snap.forEach((d) => {
           const data = d.data();
           const attachmentsMeta = safeParseJsonArray<ChatAttachment>(data.attachmentsMeta);
-          const sources = safeParseJsonArray<{ url: string; title?: string }>(data.sourcesJson);
+          const sources = safeParseJsonArray<ChatMessage['sources'] extends Array<infer T> | undefined ? T : never>(data.sourcesJson);
           const actions = safeParseJsonArray<AIActionButton>(data.actionsJson);
           remoteRows.push({
             id: d.id,
@@ -1404,8 +1436,11 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text, voice: customization.voice }),
         });
-        const data = await res.json();
-        if (res.ok && data.audioBase64) {
+        const data = await safeReadApiJson<{ audioBase64?: string; mimeType?: string; error?: string }>(
+          res,
+          'تعذر تشغيل الصوت السحابي حالياً.'
+        );
+        if (data.audioBase64) {
           await live.playWavBase64(data.audioBase64, data.mimeType || 'audio/wav');
         } else {
           const fallbackOk = live.speakLocalSpeech(text);
@@ -1413,10 +1448,10 @@ export default function App() {
             reportError(data.error || 'تعذر تشغيل الصوت السحابي أو المحلي.');
           }
         }
-      } catch {
+      } catch (err) {
         const fallbackOk = live.speakLocalSpeech(text);
         if (!fallbackOk) {
-          reportError('تعذر تشغيل الصوت حالياً.');
+          reportError(err instanceof Error ? err.message : 'تعذر تشغيل الصوت حالياً.');
         }
       }
     },
@@ -1590,13 +1625,36 @@ export default function App() {
         let replyText = '';
 
         if (isClientGeminiConfigured()) {
-          const result = await generateGeminiImageClient({
-            prompt,
-            sourceImageDataUrl,
-            aspectRatio,
-          });
-          imgUrl = result.imageUrl;
-          replyText = result.text;
+          try {
+            const result = await generateGeminiImageClient({
+              prompt,
+              sourceImageDataUrl,
+              aspectRatio,
+            });
+            imgUrl = result.imageUrl;
+            replyText = result.text;
+          } catch (clientImgErr) {
+            try {
+              const res = await fetch('/api/images/generate', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  prompt,
+                  sourceImage: sourceImageDataUrl,
+                  aspectRatio,
+                }),
+              });
+              const data = await safeReadApiJson<{ imageUrl?: string; imageDataUrl?: string; text?: string; error?: string }>(
+                res,
+                'تعذر إنشاء الصورة حالياً.'
+              );
+              imgUrl = String(data.imageUrl || data.imageDataUrl || '');
+              replyText = String(data.text || '');
+              if (!imgUrl) throw clientImgErr;
+            } catch {
+              throw clientImgErr;
+            }
+          }
         } else {
           const res = await fetch('/api/images/generate', {
             method: 'POST',
@@ -1607,8 +1665,10 @@ export default function App() {
               aspectRatio,
             }),
           });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'تعذر إنشاء الصورة حالياً.');
+          const data = await safeReadApiJson<{ imageUrl?: string; imageDataUrl?: string; text?: string; error?: string }>(
+            res,
+            'تعذر إنشاء الصورة حالياً.'
+          );
           imgUrl = String(data.imageUrl || data.imageDataUrl || '');
           replyText = String(data.text || '');
         }
@@ -1661,6 +1721,14 @@ export default function App() {
         const msg = err instanceof Error ? err.message : 'تعذر إنشاء الصورة حالياً.';
         setChatError(msg);
         reportError(msg);
+        const errMsg: ChatMessage = {
+          id: `m_err_${Date.now()}`,
+          role: 'assistant',
+          text: `معذرة يا هندسة، مقدرتش أطلع الصورة المرة دي.\nالسبب: ${msg}`,
+          mood: 'sad',
+          createdAt: Date.now(),
+        };
+        setMessages((prev) => [...prev, errMsg]);
         setMoodOverride('sad');
         setTimeout(() => setMoodOverride(null), 2200);
       } finally {
@@ -1699,8 +1767,9 @@ export default function App() {
         createdAt: now,
       };
 
-      // Only match local/natural commands when the user isn't uploading a file/image to analyze
-      if (!hasAttachments) {
+      // Only match local/natural commands when the user isn't uploading a file/image or asking to visit a URL
+      const hasUrlInText = detectWebSearchIntent(text).hasUrl;
+      if (!hasAttachments && !hasUrlInText) {
         const matchedCmd = matchLocalCommand(text, customCommands, effectiveRobotName);
         if (matchedCmd) {
           const reply = executeLocalCommand(matchedCmd);
@@ -1797,45 +1866,82 @@ export default function App() {
       try {
         const deviceContext = await getDeviceContextString();
         let replyText = '';
-        let sources: Array<{ url: string; title?: string }> = [];
+        let sources: ChatMessage['sources'] = [];
+        let searchQueries: string[] = [];
         let safeActions: AIActionButton[] = [];
 
         if (isClientGeminiConfigured()) {
-          const result = await sendGeminiChatClient({
-            robotName: effectiveRobotName,
-            message: text,
-            history: messages.slice(-12).map((m) => ({ role: m.role, text: m.text })),
-            enableSearch: customization.enableSearchGrounding,
-            userName: effectiveDisplayName !== 'مستخدم' ? effectiveDisplayName : undefined,
-            memorySummary: effectiveMemorySummary,
-            deviceContext,
-            globalSystemPrompt: globalSettings.globalSystemPrompt,
-            userSystemPrompt: customization.userSystemPrompt,
-            attachments: hasAttachments ? attachments : undefined,
-            onTextChunk: (partial) => {
-              if (!partial) return;
-              if (!streamBubbleAdded) {
-                streamBubbleAdded = true;
-                setMessages((prev) => [
-                  ...prev,
-                  {
-                    id: streamMsgId,
-                    role: 'assistant',
-                    text: partial,
-                    mood: 'speaking',
-                    createdAt: Date.now(),
-                  },
-                ]);
-              } else {
-                setMessages((prev) =>
-                  prev.map((m) => (m.id === streamMsgId ? { ...m, text: partial } : m))
-                );
-              }
-            },
-          });
-          replyText = result.text;
-          sources = result.sources;
-          safeActions = result.actions;
+          try {
+            const result = await sendGeminiChatClient({
+              robotName: effectiveRobotName,
+              message: text,
+              history: messages.slice(-12).map((m) => ({ role: m.role, text: m.text })),
+              enableSearch: customization.enableSearchGrounding,
+              userName: effectiveDisplayName !== 'مستخدم' ? effectiveDisplayName : undefined,
+              memorySummary: effectiveMemorySummary,
+              deviceContext,
+              globalSystemPrompt: globalSettings.globalSystemPrompt,
+              userSystemPrompt: customization.userSystemPrompt,
+              attachments: hasAttachments ? attachments : undefined,
+              onTextChunk: (partial) => {
+                if (!partial) return;
+                if (!streamBubbleAdded) {
+                  streamBubbleAdded = true;
+                  setMessages((prev) => [
+                    ...prev,
+                    {
+                      id: streamMsgId,
+                      role: 'assistant',
+                      text: partial,
+                      mood: 'speaking',
+                      createdAt: Date.now(),
+                    },
+                  ]);
+                } else {
+                  setMessages((prev) =>
+                    prev.map((m) => (m.id === streamMsgId ? { ...m, text: partial } : m))
+                  );
+                }
+              },
+            });
+            replyText = result.text;
+            sources = result.sources;
+            searchQueries = result.searchQueries || [];
+            safeActions = result.actions;
+          } catch (clientChatErr) {
+            try {
+              const res = await fetch('/api/chat', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                  robotName: effectiveRobotName,
+                  message: text,
+                  history: messages.slice(-10).map((m) => ({ role: m.role, text: m.text })),
+                  enableSearch: customization.enableSearchGrounding,
+                  userName: effectiveDisplayName !== 'مستخدم' ? effectiveDisplayName : undefined,
+                  memorySummary: effectiveMemorySummary,
+                  deviceContext,
+                  globalSystemPrompt: globalSettings.globalSystemPrompt,
+                  userSystemPrompt: customization.userSystemPrompt,
+                  attachments: hasAttachments ? attachments : undefined,
+                }),
+              });
+              const data = await safeReadApiJson<{
+                text?: string;
+                sources?: ChatMessage['sources'];
+                searchQueries?: string[];
+                actions?: AIActionButton[];
+                error?: string;
+              }>(res, 'تعذر الحصول على رد.');
+              replyText = String(data.text || '');
+              sources = Array.isArray(data.sources) ? data.sources : [];
+              searchQueries = Array.isArray(data.searchQueries) ? data.searchQueries : [];
+              safeActions = Array.isArray(data.actions) ? data.actions : [];
+              if (!replyText.trim()) throw clientChatErr;
+            } catch {
+              throw clientChatErr;
+            }
+          }
         } else {
           const res = await fetch('/api/chat', {
             method: 'POST',
@@ -1853,10 +1959,16 @@ export default function App() {
               attachments: hasAttachments ? attachments : undefined,
             }),
           });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'تعذر الحصول على رد.');
+          const data = await safeReadApiJson<{
+            text?: string;
+            sources?: ChatMessage['sources'];
+            searchQueries?: string[];
+            actions?: AIActionButton[];
+            error?: string;
+          }>(res, 'تعذر الحصول على رد.');
           replyText = String(data.text || '');
           sources = Array.isArray(data.sources) ? data.sources : [];
+          searchQueries = Array.isArray(data.searchQueries) ? data.searchQueries : [];
           safeActions = Array.isArray(data.actions) ? data.actions : [];
         }
 
@@ -1867,6 +1979,7 @@ export default function App() {
           text: replyText,
           codeSnippet: extractFirstCodeBlock(replyText),
           sources,
+          searchQueries: searchQueries.length > 0 ? searchQueries : undefined,
           actions: safeActions,
           mood: inferred,
           createdAt: Date.now(),
@@ -1905,12 +2018,21 @@ export default function App() {
           }
         }
       } catch (err) {
-        if (streamBubbleAdded) {
-          setMessages((prev) => prev.filter((m) => m.id !== streamMsgId));
-        }
         const msg = err instanceof Error ? err.message : 'حصل خطأ في الاتصال بـ Gemini API.';
         setChatError(msg);
         reportError(msg);
+        const errMsg: ChatMessage = {
+          id: `m_err_${Date.now()}`,
+          role: 'assistant',
+          text: `مقدرتش أرد على رسالتك حالياً يا هندسة.\nالسبب: ${msg}`,
+          mood: 'sad',
+          createdAt: Date.now(),
+        };
+        if (streamBubbleAdded) {
+          setMessages((prev) => prev.map((m) => (m.id === streamMsgId ? errMsg : m)));
+        } else {
+          setMessages((prev) => [...prev, errMsg]);
+        }
         setMoodOverride('sad');
         setTimeout(() => setMoodOverride(null), 2200);
       } finally {
@@ -2157,7 +2279,32 @@ export default function App() {
 
   useEffect(() => {
     handleGenerateAvatarRef.current = (prompt: string) => handleGenerateOrEditImage(prompt, undefined, '1:1', true);
-  }, [handleGenerateOrEditImage]);
+    handleGenerateImageRef.current = (prompt: string, aspectRatio = '1:1') => {
+      // If user recently attached an image in chat, offer editing on it automatically
+      const lastImg = [...messages].reverse().find((m) =>
+        m.role === 'user' && m.attachments?.some((a) => a.kind === 'image' && a.dataUrl)
+      )?.attachments?.find((a) => a.kind === 'image' && a.dataUrl)?.dataUrl;
+      const wantsEdit = /عدّل|عدل|غيّر|غير|شيل|أضف|اضف|خليها|edit|change|remove|add/i.test(prompt);
+      return handleGenerateOrEditImage(prompt, wantsEdit ? lastImg : undefined, aspectRatio || '1:1', false);
+    };
+  }, [handleGenerateOrEditImage, messages]);
+
+  useEffect(() => {
+    handleSendChatRef.current = (text: string) => handleSendChat(text);
+    handlePostAssistantMessageRef.current = (text: string) => {
+      const now = Date.now();
+      const botMsg: ChatMessage = {
+        id: `m_live_${now}`,
+        role: 'assistant',
+        text: text.slice(0, 2000),
+        codeSnippet: extractFirstCodeBlock(text),
+        mood: 'speaking',
+        createdAt: now,
+      };
+      setMessages((prev) => [...prev, botMsg]);
+      void persistMessage(activeConversationId, botMsg);
+    };
+  }, [activeConversationId, handleSendChat, persistMessage]);
 
   useEffect(() => {
     if (user && guestLiveNotice) setGuestLiveNotice(false);
@@ -2481,6 +2628,23 @@ export default function App() {
             void handleGenerateAvatarRef.current(act.value.trim().slice(0, 400));
           }
           break;
+        case 'generate_or_edit_image':
+          if (typeof act.value === 'string' && act.value.trim()) {
+            setActiveTab('chat');
+            const ratio = typeof act.target === 'string' && act.target ? act.target : '1:1';
+            void handleGenerateImageRef.current(act.value.trim().slice(0, 600), ratio);
+          }
+          break;
+        case 'send_chat_message':
+          if (typeof act.value === 'string' && act.value.trim()) {
+            setActiveTab('chat');
+            if (act.target === 'post') {
+              handlePostAssistantMessageRef.current(act.value.trim());
+            } else {
+              void handleSendChatRef.current(act.value.trim());
+            }
+          }
+          break;
         case 'set_user_prompt':
           if (typeof act.value === 'string') {
             void handleChangeCustomization({ userSystemPrompt: act.value.slice(0, 2000) });
@@ -2639,6 +2803,41 @@ export default function App() {
                     الإدارة
                   </button>
                 )}
+                {siteOverrides.customButtons
+                  .filter((b) => b.placement === 'header')
+                  .map((btn) => {
+                    const cls =
+                      btn.style === 'primary'
+                        ? 'bg-sky-400 text-slate-950 hover:bg-sky-300'
+                        : btn.style === 'emerald'
+                          ? 'bg-emerald-400 text-slate-950 hover:bg-emerald-300'
+                          : btn.style === 'amber'
+                            ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                            : 'glass-button text-slate-200 hover:text-white';
+                    return (
+                      <button
+                        key={btn.id}
+                        type="button"
+                        onClick={() => {
+                          if (btn.action === 'url' && isSafeHttpUrl(btn.target)) {
+                            const a = document.createElement('a');
+                            a.href = btn.target;
+                            a.target = '_blank';
+                            a.rel = 'noopener noreferrer';
+                            a.click();
+                          } else if (btn.action === 'tab') {
+                            setActiveTab(btn.target as ActiveTab);
+                          } else if (btn.action === 'prompt') {
+                            setActiveTab('chat');
+                            void handleSendChatRef.current(btn.target);
+                          }
+                        }}
+                        className={`whitespace-nowrap shrink-0 rounded-xl px-3 py-1.5 text-xs font-bold transition-colors ${cls}`}
+                      >
+                        {btn.label}
+                      </button>
+                    );
+                  })}
               </nav>
 
               <div className="flex items-center gap-2 shrink-0">
@@ -2986,6 +3185,46 @@ export default function App() {
                 </div>
               </div>
 
+              {!isFullscreen && siteOverrides.customButtons.some((b) => b.placement === 'hero') && (
+                <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                  {siteOverrides.customButtons
+                    .filter((b) => b.placement === 'hero')
+                    .map((btn) => {
+                      const cls =
+                        btn.style === 'primary'
+                          ? 'bg-sky-400 text-slate-950 hover:bg-sky-300'
+                          : btn.style === 'emerald'
+                            ? 'bg-emerald-400 text-slate-950 hover:bg-emerald-300'
+                            : btn.style === 'amber'
+                              ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                              : 'glass-button text-slate-100 hover:text-white';
+                      return (
+                        <button
+                          key={btn.id}
+                          type="button"
+                          onClick={() => {
+                            if (btn.action === 'url' && isSafeHttpUrl(btn.target)) {
+                              const a = document.createElement('a');
+                              a.href = btn.target;
+                              a.target = '_blank';
+                              a.rel = 'noopener noreferrer';
+                              a.click();
+                            } else if (btn.action === 'tab') {
+                              setActiveTab(btn.target as ActiveTab);
+                            } else if (btn.action === 'prompt') {
+                              setActiveTab('chat');
+                              void handleSendChatRef.current(btn.target);
+                            }
+                          }}
+                          className={`rounded-2xl px-4 py-2.5 text-xs sm:text-sm font-bold transition-colors min-h-[42px] ${cls}`}
+                        >
+                          {btn.label}
+                        </button>
+                      );
+                    })}
+                </div>
+              )}
+
               {!isFullscreen && siteOverrides.customSections.some((s) => s.placement === 'hero') && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 w-full max-w-4xl pt-3">
                   {siteOverrides.customSections
@@ -3050,6 +3289,7 @@ export default function App() {
               reviewTranscriptBeforeSend={customization.reviewTranscriptBeforeSend}
               googleSttConsentAccepted={customization.googleSttConsentAccepted}
               chatError={chatError}
+              onDismissError={() => setChatError(null)}
               creditsLabel={creditsLabel}
               userAvatarUrl={effectiveUserAvatar}
               robotAvatarUrl={customization.robotAvatarDataUrl || '/src/assets/images/saadoun_avatar_1797673509093.jpg'}
@@ -3063,6 +3303,7 @@ export default function App() {
               quickPrompts={siteOverrides.quickPrompts.length > 0 ? siteOverrides.quickPrompts : undefined}
               showQuickPrompts={siteOverrides.showQuickPrompts}
               customChatSections={siteOverrides.customSections.filter((s) => s.placement === 'chat')}
+              customChatButtons={siteOverrides.customButtons.filter((b) => b.placement === 'chat')}
               floatingFaceOpen={floatingFaceOpen}
               isRecordingScreen={isRecordingScreen}
               onToggleFloatingFace={() => setFloatingFaceOpen((prev) => !prev)}
@@ -3190,6 +3431,46 @@ export default function App() {
                 });
               }}
             />
+          )}
+
+          {!isFullscreen && siteOverrides.customButtons.some((b) => b.placement === 'footer') && (
+            <div className="max-w-5xl mx-auto mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              {siteOverrides.customButtons
+                .filter((b) => b.placement === 'footer')
+                .map((btn) => {
+                  const cls =
+                    btn.style === 'primary'
+                      ? 'bg-sky-400 text-slate-950 hover:bg-sky-300'
+                      : btn.style === 'emerald'
+                        ? 'bg-emerald-400 text-slate-950 hover:bg-emerald-300'
+                        : btn.style === 'amber'
+                          ? 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                          : 'glass-button text-slate-200 hover:text-white';
+                  return (
+                    <button
+                      key={btn.id}
+                      type="button"
+                      onClick={() => {
+                        if (btn.action === 'url' && isSafeHttpUrl(btn.target)) {
+                          const a = document.createElement('a');
+                          a.href = btn.target;
+                          a.target = '_blank';
+                          a.rel = 'noopener noreferrer';
+                          a.click();
+                        } else if (btn.action === 'tab') {
+                          setActiveTab(btn.target as ActiveTab);
+                        } else if (btn.action === 'prompt') {
+                          setActiveTab('chat');
+                          void handleSendChatRef.current(btn.target);
+                        }
+                      }}
+                      className={`rounded-xl px-3.5 py-2 text-xs font-bold transition-colors ${cls}`}
+                    >
+                      {btn.label}
+                    </button>
+                  );
+                })}
+            </div>
           )}
 
           {!isFullscreen && siteOverrides.customSections.some((s) => s.placement === 'footer') && (

@@ -415,6 +415,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   return (
     <div className="space-y-4">
+      {/* Prominent Admin-Only AI Voice Launcher */}
+      <div className="glass-panel rounded-3xl p-4 sm:p-5 border border-sky-400/25 bg-gradient-to-l from-sky-500/15 via-slate-900/40 to-emerald-500/10 flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-1 min-w-0">
+          <div className="flex items-center gap-2 text-sm sm:text-base font-extrabold text-slate-100">
+            <Wand2 className="w-5 h-5 text-sky-300 shrink-0" />
+            <span>الذكاء الاصطناعي الصوتي لإدارة الموقع (للمدير فقط)</span>
+          </div>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            اشرح التعديل أو الخطأ بالصوت أو الكتابة، وتابع شاشة التفكير والفحص وما تم إنجازه أو ما يتطلب تعديل كود مصدري.
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setSection('ai')}
+          className={`flex items-center gap-2 rounded-2xl px-5 py-3 text-xs sm:text-sm font-extrabold transition-colors min-h-[46px] shrink-0 ${
+            section === 'ai'
+              ? 'bg-emerald-400 text-slate-950'
+              : 'bg-sky-400 text-slate-950 hover:bg-sky-300'
+          }`}
+        >
+          <Wand2 className="w-4 h-4" />
+          <span>{section === 'ai' ? 'شاشة المدير الذكي مفتوحة' : 'فتح المساعد الصوتي الآن'}</span>
+        </button>
+      </div>
+
       {/* Sub-navigation */}
       <div className="glass-panel rounded-2xl p-2 flex flex-wrap gap-2">
         {tabs.map((t) => {

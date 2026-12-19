@@ -1,5 +1,6 @@
 import type { AIActionButton, ChatAttachment, ChatMessage, CitationSource } from '../types';
 import { ALLOWED_UI_ACTIONS } from './liveConfig';
+import { enrichAndDedupeSources, getHostnameFromUrl } from './webSearch';
 
 export interface ParsedDataUrl {
   data: string;
@@ -24,9 +25,9 @@ export interface ImageGenerationIntent {
   prompt: string;
 }
 
-export const TEXT_CHAT_MODEL = 'gemini-2.5-flash';
+export const TEXT_CHAT_MODEL = 'gemini-3.5-flash-lite';
 export const IMAGEN_MODEL = 'imagen-3.0-generate-002';
-export const GEMINI_IMAGE_FALLBACK_MODEL = 'gemini-2.5-flash-image';
+export const GEMINI_IMAGE_FALLBACK_MODEL = 'gemini-3.1-flash-lite-image';
 
 /**
  * Extracts raw Base64 data and normalized MIME type from a data URL.
@@ -61,7 +62,7 @@ export function detectImageGenerationIntent(rawText: string): ImageGenerationInt
 
   const patterns: RegExp[] = [
     /^(?:من فضلك\s+|لو سمحت\s+|ممكن\s+)?(?:ترسم|ارسم|ارسملنا|ارسملي|رسم)\s+(?:لي\s+|لنا\s+)?(?:صورة\s+(?:لـ?\s*|عن\s*)?)?(.+)$/i,
-    /^(?:من فضلك\s+|لو سمحت\s+|ممكن\s+)?(?:اصنع|اعمل|اعملي|ولّد|ولد|صمم|صمملي|أنشئ|انشئ|كوّن|كون|توليد)\s+(?:لي\s+|لنا\s+)?صورة\s*(?:لـ?\s*|عن\s*|بـ?\s*)?(.+)$/i,
+    /^(?:من فضلك\s+|لو سمحت\s+|ممكن\s+)?(?:اصنع|اصنعلي|اصنعلنا|اعمل|اعملي|اعملنا|ولّد|ولّدلي|ولد|ولدلي|صمم|صمملي|صمملنا|أنشئ|أنشئلي|انشئ|انشئلي|كوّن|كون|توليد)\s+(?:لي\s+|لنا\s+)?صورة\s*(?:لـ?\s*|عن\s*|بـ?\s*)?(.+)$/i,
     /^(?:please\s+)?(?:draw|generate|create|make)\s+(?:me\s+)?(?:an?\s+)?(?:image|picture|photo|illustration)\s+(?:of\s+)?(.+)$/i,
     /^(?:please\s+)?draw\s+(?:me\s+)?(.+)$/i,
   ];
@@ -264,19 +265,69 @@ export function safeParseJsonArray<T>(raw: unknown): T[] {
 }
 
 export function extractGroundingSources(response: unknown): CitationSource[] {
-  const sources: CitationSource[] = [];
-  const seen = new Set<string>();
-  const candidates = (response as { candidates?: Array<{ groundingMetadata?: { groundingChunks?: Array<{ web?: { uri?: string; title?: string } }> } }> })?.candidates;
+  const rawSources: Array<Partial<CitationSource>> = [];
+  const candidates = (
+    response as {
+      candidates?: Array<{
+        groundingMetadata?: {
+          groundingChunks?: Array<{ web?: { uri?: string; title?: string } }>;
+          groundingSupports?: Array<{
+            segment?: { text?: string };
+            groundingChunkIndices?: number[];
+          }>;
+        };
+      }>;
+    }
+  )?.candidates;
+
   for (const cand of candidates || []) {
-    for (const chunk of cand.groundingMetadata?.groundingChunks || []) {
+    const chunks = cand.groundingMetadata?.groundingChunks || [];
+    const supports = cand.groundingMetadata?.groundingSupports || [];
+    const snippetByIdx = new Map<number, string>();
+    for (const sup of supports) {
+      const segText = sup.segment?.text?.trim();
+      if (!segText) continue;
+      for (const idx of sup.groundingChunkIndices || []) {
+        if (!snippetByIdx.has(idx)) {
+          snippetByIdx.set(idx, segText.slice(0, 240));
+        }
+      }
+    }
+    chunks.forEach((chunk, idx) => {
       const uri = chunk.web?.uri;
-      if (uri && /^https?:\/\//i.test(uri) && !seen.has(uri)) {
-        seen.add(uri);
-        sources.push({ url: uri, title: chunk.web?.title });
+      if (uri && /^https?:\/\//i.test(uri)) {
+        rawSources.push({
+          url: uri,
+          title: chunk.web?.title || getHostnameFromUrl(uri),
+          snippet: snippetByIdx.get(idx),
+        });
+      }
+    });
+  }
+  return enrichAndDedupeSources(rawSources, 8);
+}
+
+export function extractWebSearchQueries(response: unknown): string[] {
+  const candidates = (
+    response as {
+      candidates?: Array<{
+        groundingMetadata?: {
+          webSearchQueries?: unknown[];
+        };
+      }>;
+    }
+  )?.candidates;
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const cand of candidates || []) {
+    for (const q of cand.groundingMetadata?.webSearchQueries || []) {
+      if (typeof q === 'string' && q.trim() && !seen.has(q.trim())) {
+        seen.add(q.trim());
+        out.push(q.trim().slice(0, 120));
       }
     }
   }
-  return sources;
+  return out.slice(0, 5);
 }
 
 export function getFriendlyClientGeminiError(err: unknown): string {
@@ -291,10 +342,98 @@ export function getFriendlyClientGeminiError(err: unknown): string {
     return 'وصلنا للحد المؤقت لاستخدام Gemini API (Quota). استنى لحظات وجرب تاني أو راجع الفوترة.';
   }
   if (/NOT_FOUND|404/i.test(raw)) {
-    return 'الموديل المطلوب غير متاح حالياً لهذا المفتاح أو في هذه المنطقة.';
+    return 'الموديلات النصية المطلوبة غير متاحة على مفتاحك أو في منطقتك حالياً. افتح «فحص وإصلاح تلقائي» داخل لوحة الإدارة لمعرفة النماذج المفعّلة فعلياً على مفتاحك.';
   }
   if (/Failed to fetch|NetworkError|network/i.test(raw)) {
     return 'تعذر الاتصال بخدمة Google Gemini حالياً. تأكد من اتصالك بالإنترنت وجرب تاني.';
   }
   return `حصل خطأ أثناء الاتصال بـ Gemini API: ${raw.slice(0, 180)}`;
+}
+
+/**
+ * Pure parser for API responses that gracefully handles plain-text/HTML server errors
+ * (e.g. Vercel's "A server error has occurred", 413 payload limits, 504 timeouts)
+ * instead of throwing SyntaxError: Unexpected token 'A' is not valid JSON.
+ */
+export function parseApiResponseText<T = Record<string, unknown>>(
+  rawText: string,
+  status: number,
+  ok: boolean,
+  fallbackError = 'تعذر إتمام الطلب حالياً.'
+): { ok: boolean; data: T | null; error: string | null } {
+  const trimmed = (rawText || '').trim();
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed) as T & { error?: unknown };
+      if (!ok) {
+        const msg =
+          parsed && typeof parsed === 'object' && typeof parsed.error === 'string' && parsed.error.trim()
+            ? parsed.error.trim()
+            : fallbackError;
+        return { ok: false, data: parsed, error: msg };
+      }
+      return { ok: true, data: parsed, error: null };
+    } catch {
+      // Non-JSON body (plain text / HTML error page from Vercel or proxy)
+    }
+  }
+
+  if (status === 413 || /payload too large|request entity too large|body exceeded/i.test(trimmed)) {
+    return {
+      ok: false,
+      data: null,
+      error:
+        'حجم الصورة أو الملف كبير جداً على الخادم. جرّب صورة أصغر أو أضف مفتاح VITE_GEMINI_API_KEY في إعدادات Vercel وأعد النشر ليتم الإرسال مباشرة من المتصفح.',
+    };
+  }
+  if (status === 404) {
+    return {
+      ok: false,
+      data: null,
+      error:
+        'مسار الخدمة (/api) غير متاح على الخادم حالياً. أضف مفتاح VITE_GEMINI_API_KEY في Vercel Environment Variables ثم اضغط Redeploy.',
+    };
+  }
+  if (status === 504 || /timeout|timed out|FUNCTION_INVOCATION_TIMEOUT/i.test(trimmed)) {
+    return {
+      ok: false,
+      data: null,
+      error: 'انتهى وقت انتظار الخادم (Timeout). أعد المحاولة أو فعّل VITE_GEMINI_API_KEY على Vercel للتشغيل المباشر من المتصفح.',
+    };
+  }
+  if (/A server error has occurred|FUNCTION_INVOCATION_FAILED|INTERNAL_SERVER_ERROR/i.test(trimmed) || status >= 500) {
+    return {
+      ok: false,
+      data: null,
+      error:
+        'حصل خطأ داخلي في خادم Vercel عند معالجة الطلب. تأكد من إضافة VITE_GEMINI_API_KEY و/أو GEMINI_API_KEY في Vercel Environment Variables ثم اعمل Redeploy.',
+    };
+  }
+  if (!ok) {
+    return {
+      ok: false,
+      data: null,
+      error: fallbackError,
+    };
+  }
+  return {
+    ok: false,
+    data: null,
+    error: 'وصل رد غير مفهوم من الخادم بدلاً من بيانات JSON. تأكد من إعدادات النشر ومفاتيح Gemini API ثم أعد المحاولة.',
+  };
+}
+
+/**
+ * Safely fetches and reads a JSON API response without throwing cryptic JSON SyntaxErrors.
+ */
+export async function safeReadApiJson<T = Record<string, unknown>>(
+  res: Response,
+  fallbackError = 'تعذر إتمام الطلب حالياً.'
+): Promise<T> {
+  const rawText = await res.text();
+  const parsed = parseApiResponseText<T>(rawText, res.status, res.ok, fallbackError);
+  if (!parsed.ok || parsed.data === null) {
+    throw new Error(parsed.error || fallbackError);
+  }
+  return parsed.data;
 }

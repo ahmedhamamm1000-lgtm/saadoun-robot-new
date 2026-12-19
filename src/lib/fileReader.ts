@@ -76,24 +76,40 @@ export function compressImageToDataUrl(file: File, maxDim = 1280): Promise<{ dat
     reader.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const canvas = document.createElement('canvas');
-        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-        canvas.width = Math.max(1, Math.round(img.width * scale));
-        canvas.height = Math.max(1, Math.round(img.height * scale));
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          reject(new Error('Canvas context unavailable'));
-          return;
+        try {
+          const encode = (dim: number, asPng: boolean, quality: number): { dataUrl: string; mimeType: string } => {
+            const canvas = document.createElement('canvas');
+            const scale = Math.min(1, dim / Math.max(img.width, img.height));
+            canvas.width = Math.max(1, Math.round(img.width * scale));
+            canvas.height = Math.max(1, Math.round(img.height * scale));
+            const ctx = canvas.getContext('2d');
+            if (!ctx) throw new Error('Canvas context unavailable');
+            if (!asPng) {
+              // White backdrop prevents transparent PNG screenshots from turning black when converted to JPEG
+              ctx.fillStyle = '#FFFFFF';
+              ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
+            ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+            return asPng
+              ? { dataUrl: canvas.toDataURL('image/png'), mimeType: 'image/png' }
+              : { dataUrl: canvas.toDataURL('image/jpeg', quality), mimeType: 'image/jpeg' };
+          };
+
+          const preferPng = file.type === 'image/png' && file.size <= 900 * 1024;
+          let result = encode(maxDim, preferPng, 0.85);
+          // Stay safely under Vercel's 4.5MB serverless body limit (Base64 inflates size)
+          if (result.dataUrl.length > 1_800_000) {
+            result = encode(maxDim, false, 0.8);
+          }
+          if (result.dataUrl.length > 2_200_000) {
+            result = encode(1024, false, 0.74);
+          }
+          resolve(result);
+        } catch {
+          reject(new Error('تعذر تجهيز الصورة للقراءة. جرّب صورة بصيغة JPG أو PNG.'));
         }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const keepPng = file.type === 'image/png' && file.size <= 1.2 * 1024 * 1024;
-        const mimeType = keepPng ? 'image/png' : 'image/jpeg';
-        resolve({
-          dataUrl: keepPng ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.86),
-          mimeType,
-        });
       };
-      img.onerror = () => reject(new Error('تعذر تحميل الصورة'));
+      img.onerror = () => reject(new Error('تعذر تحميل الصورة. تأكد أنها بصيغة JPG أو PNG أو WebP مدعومة.'));
       img.src = String(reader.result || '');
     };
     reader.onerror = () => reject(new Error('تعذر قراءة ملف الصورة'));

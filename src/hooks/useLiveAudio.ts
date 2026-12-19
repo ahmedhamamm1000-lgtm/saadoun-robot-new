@@ -468,6 +468,52 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
                       name: fc.name,
                       response: { result: parsed.resultMessage },
                     });
+                  } else if (fc.name === 'generate_or_edit_image') {
+                    const prompt = typeof args.prompt === 'string' ? args.prompt.trim().slice(0, 600) : '';
+                    const aspectRatio = typeof args.aspectRatio === 'string' ? args.aspectRatio.trim().slice(0, 12) : '1:1';
+                    if (prompt) {
+                      onToolCallRef.current?.({
+                        label: 'توليد صورة بالصوت',
+                        action: 'generate_or_edit_image',
+                        target: aspectRatio,
+                        value: prompt,
+                        autoRun: true,
+                      });
+                      responses.push({
+                        id: fc.id,
+                        name: fc.name,
+                        response: { result: 'تم فتح الدردشة وبدء توليد/تعديل الصورة الآن فعلياً.' },
+                      });
+                    } else {
+                      responses.push({
+                        id: fc.id,
+                        name: fc.name,
+                        response: { result: 'وصف الصورة مفقود، اطلب من المستخدم وصف الصورة بوضوح.' },
+                      });
+                    }
+                  } else if (fc.name === 'send_chat_message') {
+                    const messageText = typeof args.message === 'string' ? args.message.trim().slice(0, 1200) : '';
+                    const mode = args.mode === 'post' ? 'post' : 'ask';
+                    if (messageText) {
+                      onToolCallRef.current?.({
+                        label: mode === 'post' ? 'كتابة رد في الدردشة' : 'إرسال سؤال للدردشة',
+                        action: 'send_chat_message',
+                        target: mode,
+                        value: messageText,
+                        autoRun: true,
+                      });
+                      responses.push({
+                        id: fc.id,
+                        name: fc.name,
+                        response: { result: mode === 'post' ? 'تم عرض الرد في نافذة الدردشة النصية بنجاح.' : 'تم إرسال الرسالة لمحرك الدردشة النصية بنجاح.' },
+                      });
+                    } else {
+                      responses.push({
+                        id: fc.id,
+                        name: fc.name,
+                        response: { result: 'نص الرسالة فارغ.' },
+                      });
+                    }
                   } else if (fc.name === 'get_device_info') {
                     responses.push({
                       id: fc.id,

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Camera, CameraOff, ScanFace, Upload, Trash2, Loader2, Eye, ShieldAlert } from 'lucide-react';
 import { GuardEvent } from '../types';
+import { analyzeCameraFrameClient, isClientGeminiConfigured } from '../lib/geminiClient';
+import { safeReadApiJson } from '../lib/geminiHelpers';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface GuardModePanelProps {
@@ -95,26 +97,61 @@ export const GuardModePanel: React.FC<GuardModePanelProps> = ({
     onMoodChange('thinking');
     setError(null);
     try {
-      const res = await fetch('/api/vision/guard', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          liveFrame: frame,
-          referenceFrame: localFaceRecognitionOptIn ? referencePhoto : null,
-          guardActive: false,
-          consentAccepted: true,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'تعذر تحليل اللقطة.');
+      let data: {
+        greeting?: string;
+        description?: string;
+        alertLevel?: string;
+        isDeveloper?: boolean;
+        recognized?: boolean;
+      } | null = null;
+
+      if (isClientGeminiConfigured()) {
+        try {
+          data = await analyzeCameraFrameClient({
+            liveFrame: frame,
+            referenceFrame: localFaceRecognitionOptIn ? referencePhoto : null,
+            guardActive: false,
+          });
+        } catch (clientErr) {
+          // Only fall back to /api/vision/guard if server might be configured
+          try {
+            const res = await fetch('/api/vision/guard', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                liveFrame: frame,
+                referenceFrame: localFaceRecognitionOptIn ? referencePhoto : null,
+                guardActive: false,
+                consentAccepted: true,
+              }),
+            });
+            data = await safeReadApiJson(res, 'تعذر تحليل اللقطة.');
+          } catch {
+            throw clientErr;
+          }
+        }
+      } else {
+        const res = await fetch('/api/vision/guard', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            liveFrame: frame,
+            referenceFrame: localFaceRecognitionOptIn ? referencePhoto : null,
+            guardActive: false,
+            consentAccepted: true,
+          }),
+        });
+        data = await safeReadApiJson(res, 'تعذر تحليل اللقطة.');
+      }
+
       const result = {
-        greeting: String(data.greeting || ''),
-        description: String(data.description || ''),
+        greeting: String(data?.greeting || ''),
+        description: String(data?.description || ''),
         alertLevel:
-          data.alertLevel === 'welcome' || data.alertLevel === 'warning' || data.alertLevel === 'alert'
+          data?.alertLevel === 'welcome' || data?.alertLevel === 'warning' || data?.alertLevel === 'alert'
             ? data.alertLevel
             : 'safe',
-        isDeveloper: Boolean(data.isDeveloper),
+        isDeveloper: Boolean(data?.isDeveloper),
       } as const;
       setLastResult(result);
       if (result.alertLevel === 'alert' || result.alertLevel === 'warning') onMoodChange('alert');
@@ -123,7 +160,7 @@ export const GuardModePanel: React.FC<GuardModePanelProps> = ({
       onGuardEvent(
         {
           id: `guard_${Date.now()}`,
-          recognized: Boolean(data.recognized),
+          recognized: Boolean(data?.recognized),
           isDeveloper: result.isDeveloper,
           alertLevel: result.alertLevel,
           summary: result.greeting || result.description,
@@ -366,7 +403,7 @@ export const GuardModePanel: React.FC<GuardModePanelProps> = ({
         title="تأكيد إرسال لقطة واحدة إلى Google Vision"
         description="هل توافق على التقاط صورة واحدة فقط من المعاينة الحالية وإرسالها إلى خدمة Google Gemini Vision لتحليل المشهد؟"
         details={[
-          'الخدمة المستقبلة: Google Gemini API (نموذج gemini-helium عبر الخادم)',
+          'الخدمة المستقبلة: Google Gemini Vision مباشرة من المتصفح (أو عبر الخادم كبديل)',
           'يتم إرسال لقطة واحدة فقط الآن ولا يوجد تصوير أو رفع مستمر.',
           'لا يتم حفظ الصورة في قاعدة البيانات أو التخزين بعد انتهاء التحليل.',
           'قد يستهلك الطلب حصة (Quota) من مشروع Google الخاص بك.',

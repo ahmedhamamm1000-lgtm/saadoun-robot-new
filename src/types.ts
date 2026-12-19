@@ -58,6 +58,8 @@ export type AIActionType =
   | 'set_rule_based_mood'
   | 'add_memory'
   | 'generate_robot_avatar'
+  | 'generate_or_edit_image'
+  | 'send_chat_message'
   | 'set_user_prompt'
   | 'toggle_search';
 
@@ -82,6 +84,12 @@ export interface ChatAttachment {
 export interface CitationSource {
   url: string;
   title?: string;
+  domain?: string;
+  snippet?: string;
+  imageUrl?: string;
+  price?: string;
+  visited?: boolean;
+  faviconUrl?: string;
 }
 
 export interface ChatMessage {
@@ -95,6 +103,7 @@ export interface ChatMessage {
   imageAspectRatio?: string;
   codeSnippet?: { language: string; code: string } | null;
   sources?: CitationSource[];
+  searchQueries?: string[];
   actions?: AIActionButton[];
   mood?: RobotMood;
   createdAt: number;
