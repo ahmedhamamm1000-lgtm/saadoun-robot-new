@@ -189,7 +189,8 @@ service cloud.firestore {
         incoming().uid == request.auth.uid &&
         incoming().email is string && incoming().email.size() <= 160 &&
         incoming().createdAt == request.time;
-      allow update, delete: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
     }
 
     // ---- Recharge Requests (Vodafone Cash + Screenshot) ----
@@ -238,9 +239,10 @@ service cloud.firestore {
         incoming().updatedAt == request.time && (
           // Admin manages plans & user credits
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'dailyCreditsLimit', 'dailyCreditsUsed', 'bonusCredits', 'lastCreditDate', 'updatedAt'])) ||
-          // Owner updates profile, robot appearance, voice, personal prompt, OR increments own usage counter (never bonusCredits or plan!)
+          // Owner updates profile, username, robot appearance, voice, personal prompt, OR increments own usage counter (never bonusCredits or plan!)
           (isOwner(userId) && incoming().role == existing().role && incoming().plan == existing().plan &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['voice', 'accessory', 'robotName', 'displayName', 'photoURL', 'userSystemPrompt', 'updatedAt'])) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['voice', 'accessory', 'robotName', 'displayName', 'username', 'photoURL', 'userSystemPrompt', 'updatedAt']) &&
+            (!('username' in incoming()) || incoming().username == '' || (incoming().username is string && incoming().username.matches('^[a-z0-9_\\.\\-]{3,40}$')))) ||
           (isOwner(userId) && incoming().role == existing().role && incoming().plan == existing().plan &&
             incoming().diff(existing()).affectedKeys().hasOnly(['dailyCreditsUsed', 'bonusCredits', 'lastCreditDate', 'updatedAt']) &&
             (!('bonusCredits' in incoming()) ||

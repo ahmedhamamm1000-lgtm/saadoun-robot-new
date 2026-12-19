@@ -331,6 +331,7 @@ export default function App() {
   const [userBonusCredits, setUserBonusCredits] = useState<number>(0);
   const [userLastCreditDate, setUserLastCreditDate] = useState<string>(todayIso());
   const [userFirestoreName, setUserFirestoreName] = useState<string>('');
+  const [userUsername, setUserUsername] = useState<string>('');
   const [userFirestorePhoto, setUserFirestorePhoto] = useState<string | null>(null);
 
   // Guest local credits (reset daily)
@@ -959,6 +960,7 @@ export default function App() {
         setUserBonusCredits(0);
         setUserLastCreditDate(todayIso());
         setUserFirestoreName('');
+        setUserUsername('');
         setUserFirestorePhoto(null);
         return;
       }
@@ -1002,6 +1004,7 @@ export default function App() {
           setUserBonusCredits(Number(data.bonusCredits || 0));
           setUserLastCreditDate(nowDate);
           setUserFirestoreName(data.displayName || fbUser.displayName || 'مستخدم');
+          setUserUsername(typeof data.username === 'string' ? data.username : '');
           setUserFirestorePhoto(data.photoURL || fbUser.photoURL || null);
           setCustomization((prev) => ({
             ...prev,
@@ -3593,6 +3596,8 @@ export default function App() {
 
       <UserSettingsModal
         open={userSettingsOpen}
+        user={user}
+        currentUsername={userUsername}
         isAdmin={isAdmin}
         userDisplayName={effectiveDisplayName}
         userEmail={user?.email || ''}
@@ -3604,6 +3609,7 @@ export default function App() {
         remainingCredits={remainingCredits}
         customization={customization}
         onSaveProfile={handleSaveUserProfile}
+        onUsernameUpdated={(uname) => setUserUsername(uname)}
         onOpenFullCustomization={() => {
           setUserSettingsOpen(false);
           setActiveTab('customize');

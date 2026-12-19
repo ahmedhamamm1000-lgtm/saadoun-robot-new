@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Mail, Lock, User, LogIn, UserPlus, Loader2, AlertCircle } from 'lucide-react';
+import { X, Mail, Lock, User, LogIn, UserPlus, Loader2, AlertCircle, ShieldCheck } from 'lucide-react';
 import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -9,6 +9,13 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
 import { auth, db, googleProvider } from '../lib/firebase';
+import {
+  classifyLoginIdentifier,
+  getArabicAccountLinkError,
+  getSyntheticEmailForUsername,
+  isValidUsername,
+  sanitizeUsernameInput,
+} from '../lib/accountLinking';
 
 interface AuthModalProps {
   open: boolean;
@@ -16,31 +23,13 @@ interface AuthModalProps {
   onSuccess: () => void;
 }
 
-type AuthTab = 'google' | 'email' | 'username';
+type AuthTab = 'google' | 'credentials' | 'username_signup';
 type AuthMode = 'login' | 'signup';
-
-function sanitizeUsername(raw: string): string {
-  return raw.trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
-}
-
-function getArabicAuthError(err: unknown): string {
-  const code = (err as { code?: string })?.code || '';
-  if (code.includes('invalid-credential') || code.includes('wrong-password')) return 'البريد أو اسم المستخدم أو كلمة المرور غير صحيحة.';
-  if (code.includes('user-not-found')) return 'الحساب غير موجود. يمكنك إنشاء حساب جديد.';
-  if (code.includes('email-already-in-use')) return 'هذا البريد أو اسم المستخدم مستخدم بالفعل.';
-  if (code.includes('weak-password')) return 'كلمة المرور ضعيفة، يجب ألا تقل عن 6 أحرف.';
-  if (code.includes('invalid-email')) return 'صيغة البريد الإلكتروني غير صحيحة.';
-  if (code.includes('operation-not-allowed')) return 'طريقة تسجيل الدخول هذه غير مفعّلة بعد في إعدادات Firebase Auth (فعّل Email/Password من Firebase Console).';
-  if (code.includes('popup-closed-by-user')) return 'تم إغلاق نافذة تسجيل الدخول.';
-  if (code.includes('popup-blocked')) return 'المتصفح حظر نافذة تسجيل الدخول. اسمح بالنوافذ المنبثقة لهذا الموقع وحاول مرة أخرى.';
-  if (code.includes('network-request-failed')) return 'تعذر الاتصال بخادم تسجيل الدخول، تحقق من اتصالك بالإنترنت.';
-  if (code.includes('too-many-requests')) return 'محاولات كثيرة متتالية، انتظر قليلاً ثم أعد المحاولة.';
-  return err instanceof Error ? err.message : 'تعذر إتمام تسجيل الدخول حالياً.';
-}
 
 export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }) => {
   const [tab, setTab] = useState<AuthTab>('google');
   const [mode, setMode] = useState<AuthMode>('login');
+  const [identifier, setIdentifier] = useState('');
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
@@ -60,46 +49,109 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       onSuccess();
       onClose();
     } catch (err) {
-      setError(getArabicAuthError(err));
+      setError(getArabicAccountLinkError(err));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleEmailSubmit = async (e: React.FormEvent) => {
+  const handleUnifiedLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setNotice(null);
-    const cleanEmail = email.trim();
-    if (!cleanEmail || password.length < 6) {
-      setError('أدخل بريداً إلكترونياً صحيحاً وكلمة مرور من 6 أحرف على الأقل.');
+    const parsed = classifyLoginIdentifier(identifier);
+    if (parsed.kind === 'invalid') {
+      setError('أدخل بريداً إلكترونياً صحيحاً (مثل بريد Google) أو اسم مستخدم صحيح (3 أحرف إنجليزية فأكثر).');
       return;
     }
+    if (password.length < 6) {
+      setError('كلمة المرور يجب ألا تقل عن 6 أحرف.');
+      return;
+    }
+
     setLoading(true);
     try {
-      if (mode === 'login') {
-        await signInWithEmailAndPassword(auth, cleanEmail, password);
-      } else {
-        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
-        if (displayName.trim()) {
-          await updateProfile(cred.user, { displayName: displayName.trim().slice(0, 60) });
+      let targetEmail = parsed.value;
+      if (parsed.kind === 'username') {
+        const mapSnap = await getDoc(doc(db, 'usernames', parsed.value));
+        if (mapSnap.exists() && typeof mapSnap.data().email === 'string' && mapSnap.data().email.trim()) {
+          targetEmail = String(mapSnap.data().email).trim();
+        } else {
+          // Backward compatibility fallback for legacy username-only accounts
+          targetEmail = getSyntheticEmailForUsername(parsed.value);
         }
+      }
+      await signInWithEmailAndPassword(auth, targetEmail, password);
+      onSuccess();
+      onClose();
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code.includes('invalid-credential') || code.includes('wrong-password')) {
+        setError(
+          'بيانات الدخول غير صحيحة. لو كنت سجلت بحساب Google لأول مرة ولم تضف كلمة مرور بعد، اضغط «Google» للدخول ثم أضف كلمة مرور واسم مستخدم من «إعدادات الحساب > الأمان».'
+        );
+      } else {
+        setError(getArabicAccountLinkError(err));
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleEmailSignup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanUser = username.trim() ? sanitizeUsernameInput(username) : '';
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setError('أدخل بريداً إلكترونياً صحيحاً.');
+      return;
+    }
+    if (cleanUser && !isValidUsername(cleanUser)) {
+      setError('اسم المستخدم اختياري، لكن إذا كتبته يجب أن يكون 3 أحرف إنجليزية/أرقام على الأقل بدون مسافات.');
+      return;
+    }
+    if (password.length < 6) {
+      setError('كلمة المرور يجب ألا تقل عن 6 أحرف.');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      if (cleanUser) {
+        const existingMap = await getDoc(doc(db, 'usernames', cleanUser));
+        if (existingMap.exists()) {
+          setError('اسم المستخدم هذا محجوز بالفعل، اختر اسماً آخر.');
+          setLoading(false);
+          return;
+        }
+      }
+      const cred = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+      const safeDisplay = (displayName.trim() || cleanUser || cleanEmail.split('@')[0] || 'مستخدم').slice(0, 60);
+      await updateProfile(cred.user, { displayName: safeDisplay });
+      if (cleanUser) {
+        await setDoc(doc(db, 'usernames', cleanUser), {
+          uid: cred.user.uid,
+          email: cleanEmail,
+          createdAt: serverTimestamp(),
+        });
       }
       onSuccess();
       onClose();
     } catch (err) {
-      setError(getArabicAuthError(err));
+      setError(getArabicAccountLinkError(err));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleUsernameSubmit = async (e: React.FormEvent) => {
+  const handleUsernameOnlySignup = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setNotice(null);
-    const cleanUser = sanitizeUsername(username);
-    if (cleanUser.length < 3) {
+    const cleanUser = sanitizeUsernameInput(username);
+    if (!isValidUsername(cleanUser)) {
       setError('اسم المستخدم يجب أن يكون 3 أحرف إنجليزية أو أرقام على الأقل (بدون مسافات).');
       return;
     }
@@ -108,54 +160,43 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       return;
     }
     setLoading(true);
-    const syntheticEmail = `${cleanUser}@user.saadoun.local`;
+    const syntheticEmail = getSyntheticEmailForUsername(cleanUser);
     try {
-      if (mode === 'signup') {
-        const existingMap = await getDoc(doc(db, 'usernames', cleanUser));
-        if (existingMap.exists()) {
-          setError('اسم المستخدم هذا محجوز بالفعل، اختر اسماً آخر.');
-          setLoading(false);
-          return;
-        }
-        const cred = await createUserWithEmailAndPassword(auth, syntheticEmail, password);
-        await updateProfile(cred.user, { displayName: (displayName.trim() || cleanUser).slice(0, 60) });
-        await setDoc(doc(db, 'usernames', cleanUser), {
-          uid: cred.user.uid,
-          email: syntheticEmail,
-          createdAt: serverTimestamp(),
-        });
-      } else {
-        let loginEmail = syntheticEmail;
-        try {
-          const mapSnap = await getDoc(doc(db, 'usernames', cleanUser));
-          if (mapSnap.exists() && mapSnap.data().email) {
-            loginEmail = String(mapSnap.data().email);
-          }
-        } catch {
-          // Use syntheticEmail fallback
-        }
-        await signInWithEmailAndPassword(auth, loginEmail, password);
+      const existingMap = await getDoc(doc(db, 'usernames', cleanUser));
+      if (existingMap.exists()) {
+        setError('اسم المستخدم هذا محجوز بالفعل، اختر اسماً آخر.');
+        setLoading(false);
+        return;
       }
+      const cred = await createUserWithEmailAndPassword(auth, syntheticEmail, password);
+      await updateProfile(cred.user, { displayName: (displayName.trim() || cleanUser).slice(0, 60) });
+      await setDoc(doc(db, 'usernames', cleanUser), {
+        uid: cred.user.uid,
+        email: syntheticEmail,
+        createdAt: serverTimestamp(),
+      });
       onSuccess();
       onClose();
     } catch (err) {
-      setError(getArabicAuthError(err));
+      setError(getArabicAccountLinkError(err));
     } finally {
       setLoading(false);
     }
   };
 
   const handleResetPassword = async () => {
-    if (!email.trim()) {
-      setError('اكتب بريدك الإلكتروني أولاً لإرسال رابط إعادة تعيين كلمة المرور.');
+    const candidate = identifier.includes('@') ? identifier.trim() : email.trim();
+    if (!candidate || !candidate.includes('@')) {
+      setError('اكتب بريدك الإلكتروني أولاً (مثل بريد Google) لإرسال رابط تعيين/استعادة كلمة المرور.');
       return;
     }
     setError(null);
+    setNotice(null);
     try {
-      await sendPasswordResetEmail(auth, email.trim());
-      setNotice('تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
+      await sendPasswordResetEmail(auth, candidate);
+      setNotice('تم إرسال رابط تعيين أو إعادة تعيين كلمة المرور إلى بريدك الإلكتروني.');
     } catch (err) {
-      setError(getArabicAuthError(err));
+      setError(getArabicAccountLinkError(err));
     }
   };
 
@@ -165,29 +206,66 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       role="dialog"
       aria-modal="true"
       aria-label="تسجيل الدخول"
-      onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div className="glass-panel w-full max-w-md rounded-3xl p-6 shadow-2xl space-y-5">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-lg font-extrabold text-slate-100">تسجيل الدخول / إنشاء حساب</h2>
-            <p className="text-xs text-slate-400 mt-0.5">اختر طريقة الدخول المناسبة لك</p>
+            <p className="text-xs text-slate-400 mt-0.5">حساب واحد يجمع Google والبريد واسم المستخدم</p>
           </div>
-          <button type="button" onClick={onClose} className="glass-button p-2 rounded-xl text-slate-300 min-h-[40px] min-w-[40px] flex items-center justify-center" aria-label="إغلاق">
+          <button
+            type="button"
+            onClick={onClose}
+            className="glass-button p-2 rounded-xl text-slate-300 min-h-[40px] min-w-[40px] flex items-center justify-center"
+            aria-label="إغلاق"
+          >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Auth method tabs */}
-        <div className="grid grid-cols-3 gap-1.5 glass-surface rounded-2xl p-1 text-xs font-bold">
-          <button type="button" onClick={() => { setTab('google'); setError(null); setNotice(null); }} className={`rounded-xl py-2 transition-colors min-h-[38px] ${tab === 'google' ? 'bg-sky-400 text-slate-950' : 'text-slate-300'}`}>
+        <div className="grid grid-cols-3 gap-1.5 glass-surface rounded-2xl p-1 text-[11px] font-bold">
+          <button
+            type="button"
+            onClick={() => {
+              setTab('google');
+              setError(null);
+              setNotice(null);
+            }}
+            className={`rounded-xl py-2 transition-colors min-h-[38px] ${
+              tab === 'google' ? 'bg-sky-400 text-slate-950' : 'text-slate-300'
+            }`}
+          >
             Google
           </button>
-          <button type="button" onClick={() => { setTab('email'); setError(null); setNotice(null); }} className={`rounded-xl py-2 transition-colors min-h-[38px] ${tab === 'email' ? 'bg-sky-400 text-slate-950' : 'text-slate-300'}`}>
-            بريد وكلمة سر
+          <button
+            type="button"
+            onClick={() => {
+              setTab('credentials');
+              setError(null);
+              setNotice(null);
+            }}
+            className={`rounded-xl py-2 transition-colors min-h-[38px] ${
+              tab === 'credentials' ? 'bg-sky-400 text-slate-950' : 'text-slate-300'
+            }`}
+          >
+            بريد / مستخدم
           </button>
-          <button type="button" onClick={() => { setTab('username'); setError(null); setNotice(null); }} className={`rounded-xl py-2 transition-colors min-h-[38px] ${tab === 'username' ? 'bg-sky-400 text-slate-950' : 'text-slate-300'}`}>
-            اسم مستخدم
+          <button
+            type="button"
+            onClick={() => {
+              setTab('username_signup');
+              setError(null);
+              setNotice(null);
+            }}
+            className={`rounded-xl py-2 transition-colors min-h-[38px] ${
+              tab === 'username_signup' ? 'bg-sky-400 text-slate-950' : 'text-slate-300'
+            }`}
+          >
+            تسجيل سريع
           </button>
         </div>
 
@@ -198,7 +276,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
           </div>
         )}
         {notice && (
-          <div className="rounded-2xl bg-emerald-500/15 border border-emerald-400/30 px-3.5 py-2.5 text-xs text-emerald-200">
+          <div className="rounded-2xl bg-emerald-500/15 border border-emerald-400/30 px-3.5 py-2.5 text-xs text-emerald-200 leading-relaxed">
             {notice}
           </div>
         )}
@@ -206,7 +284,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
         {tab === 'google' && (
           <div className="space-y-4 py-2 text-center">
             <p className="text-xs text-slate-300 leading-relaxed">
-              سجّل دخولك بسرعة وأمان باستخدام حساب Google الخاص بك لمزامنة رصيدك ومحادثاتك وتفضيلاتك.
+              سجّل دخولك بسرعة وأمان باستخدام حساب Google. بعد الدخول يمكنك من{' '}
+              <strong className="text-sky-300">إعدادات حسابك &gt; الأمان</strong> إضافة اسم مستخدم وكلمة مرور للدخول بهما لنفس الحساب بكل بياناته!
             </p>
             <button
               type="button"
@@ -217,77 +296,194 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
               <span>المتابعة بحساب Google</span>
             </button>
+            <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <span>كل طرق الدخول مرتبطة بنفس الرصيد والمحادثات والذاكرة.</span>
+            </div>
           </div>
         )}
 
-        {tab === 'email' && (
-          <form onSubmit={(e) => void handleEmailSubmit(e)} className="space-y-3">
+        {tab === 'credentials' && (
+          <div className="space-y-3">
             <div className="flex items-center justify-center gap-4 text-xs pb-1">
-              <button type="button" onClick={() => setMode('login')} className={`font-bold ${mode === 'login' ? 'text-sky-300 underline underline-offset-4' : 'text-slate-400'}`}>دخول لحساب حالي</button>
-              <button type="button" onClick={() => setMode('signup')} className={`font-bold ${mode === 'signup' ? 'text-sky-300 underline underline-offset-4' : 'text-slate-400'}`}>إنشاء حساب جديد</button>
-            </div>
-
-            {mode === 'signup' && (
-              <div className="relative">
-                <User className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
-                <input type="text" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="اسمك المعروض" className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]" />
-              </div>
-            )}
-
-            <div className="relative">
-              <Mail className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
-              <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="البريد الإلكتروني" className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]" dir="ltr" />
-            </div>
-
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
-              <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="كلمة المرور (6 أحرف فأكثر)" className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]" dir="ltr" />
-            </div>
-
-            {mode === 'login' && (
-              <button type="button" onClick={() => void handleResetPassword()} className="text-[11px] text-sky-300 hover:underline">
-                نسيت كلمة المرور؟
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setError(null);
+                  setNotice(null);
+                }}
+                className={`font-bold ${mode === 'login' ? 'text-sky-300 underline underline-offset-4' : 'text-slate-400'}`}
+              >
+                دخول لحساب حالي
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('signup');
+                  setError(null);
+                  setNotice(null);
+                }}
+                className={`font-bold ${mode === 'signup' ? 'text-sky-300 underline underline-offset-4' : 'text-slate-400'}`}
+              >
+                إنشاء حساب جديد
+              </button>
+            </div>
 
-            <button type="submit" disabled={loading} className="w-full flex items-center justify-center gap-2 rounded-2xl bg-sky-400 text-slate-950 font-bold py-3 text-sm hover:bg-sky-300 min-h-[48px] disabled:opacity-50">
-              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : mode === 'login' ? <LogIn className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
-              <span>{mode === 'login' ? 'دخول بالبريد الإلكتروني' : 'إنشاء الحساب الآن'}</span>
-            </button>
-          </form>
+            {mode === 'login' ? (
+              <form onSubmit={(e) => void handleUnifiedLogin(e)} className="space-y-3">
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
+                  <input
+                    type="text"
+                    required
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="بريد Google أو اسم المستخدم (@username)"
+                    className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
+                    dir="ltr"
+                  />
+                </div>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="كلمة المرور (6 أحرف فأكثر)"
+                    className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
+                    dir="ltr"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleResetPassword()}
+                  className="text-[11px] text-sky-300 hover:underline"
+                >
+                  نسيت كلمة المرور؟ (أرسل رابطاً لبريد Google)
+                </button>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full flex items-center justify-center gap-2 rounded-2xl bg-sky-400 text-slate-950 font-bold py-3 text-sm hover:bg-sky-300 min-h-[48px] disabled:opacity-50"
+                >
+                  {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <LogIn className="w-4 h-4" />}
+                  <span>دخول بنفس الحساب</span>
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={(e) => void handleEmailSignup(e)} className="space-y-3">
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
+                  <input
+                    type="text"
+                    value={displayName}
+                    onChange={(e) => setDisplayName(e.target.value)}
+                    placeholder="اسمك المعروض"
+                    className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
+                  />
+                </div>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="البريد الإلكتروني"
+                    className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
+                    dir="ltr"
+                  />
+                </div>
+                <div className="relative">
+                  <User className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
+                  <input
+                    type="text"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="اسم مستخدم إنجليزي (اختياري)"
+                    className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
+                    dir="ltr"
+                  />
+                </div>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
+                  <input
+                    type="password"
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="كلمة المرور (6 أحرف فأكثر)"
+                    className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
+                    dir="ltr"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full flex items-center justify-center gap-2 rounded-2xl bg-sky-400 text-slate-950 font-bold py-3 text-sm hover:bg-sky-300 min-h-[48px] disabled:opacity-50"
+                >
+                  {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+                  <span>إنشاء الحساب الآن</span>
+                </button>
+              </form>
+            )}
+          </div>
         )}
 
-        {tab === 'username' && (
-          <form onSubmit={(e) => void handleUsernameSubmit(e)} className="space-y-3">
-            <div className="flex items-center justify-center gap-4 text-xs pb-1">
-              <button type="button" onClick={() => setMode('login')} className={`font-bold ${mode === 'login' ? 'text-sky-300 underline underline-offset-4' : 'text-slate-400'}`}>دخول باسم المستخدم</button>
-              <button type="button" onClick={() => setMode('signup')} className={`font-bold ${mode === 'signup' ? 'text-sky-300 underline underline-offset-4' : 'text-slate-400'}`}>حساب جديد باسم مستخدم</button>
-            </div>
-
-            {mode === 'signup' && (
-              <div className="relative">
-                <User className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
-                <input type="text" value={displayName} onChange={(e) => setDisplayName(e.target.value)} placeholder="الاسم الكامل (اختياري)" className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]" />
-              </div>
-            )}
-
+        {tab === 'username_signup' && (
+          <form onSubmit={(e) => void handleUsernameOnlySignup(e)} className="space-y-3">
+            <p className="text-[11px] text-slate-300 leading-relaxed text-center">
+              أنشئ حساباً جديداً سريعاً باسم مستخدم وكلمة مرور دون الحاجة لبريد، ويمكنك ربط حساب Google لاحقاً من الإعدادات.
+            </p>
             <div className="relative">
               <User className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
-              <input type="text" required value={username} onChange={(e) => setUsername(e.target.value)} placeholder="username (إنجليزي وأرقام فقط)" className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]" dir="ltr" />
+              <input
+                type="text"
+                value={displayName}
+                onChange={(e) => setDisplayName(e.target.value)}
+                placeholder="الاسم الكامل (اختياري)"
+                className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
+              />
             </div>
-
+            <div className="relative">
+              <User className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
+              <input
+                type="text"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.target.value)}
+                placeholder="username (إنجليزي وأرقام فقط)"
+                className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
+                dir="ltr"
+              />
+            </div>
             <div className="relative">
               <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
-              <input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="كلمة المرور (6 أحرف فأكثر)" className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]" dir="ltr" />
+              <input
+                type="password"
+                required
+                minLength={6}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="كلمة المرور (6 أحرف فأكثر)"
+                className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
+                dir="ltr"
+              />
             </div>
-
             <p className="text-[11px] text-slate-400 leading-relaxed">
               تُدار كلمات المرور بأمان داخل Firebase Authentication ولا تُحفظ كنص صريح أبداً.
             </p>
-
-            <button type="submit" disabled={loading} className="w-full flex items-center justify-center gap-2 rounded-2xl bg-sky-400 text-slate-950 font-bold py-3 text-sm hover:bg-sky-300 min-h-[48px] disabled:opacity-50">
-              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : mode === 'login' ? <LogIn className="w-4 h-4" /> : <UserPlus className="w-4 h-4" />}
-              <span>{mode === 'login' ? 'دخول' : 'تسجيل باسم المستخدم'}</span>
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full flex items-center justify-center gap-2 rounded-2xl bg-sky-400 text-slate-950 font-bold py-3 text-sm hover:bg-sky-300 min-h-[48px] disabled:opacity-50"
+            >
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+              <span>تسجيل حساب جديد</span>
             </button>
           </form>
         )}
