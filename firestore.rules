@@ -105,6 +105,12 @@ service cloud.firestore {
         data.codeLanguage is string && data.codeLanguage.size() <= 40 &&
         data.codeText is string && data.codeText.size() <= 8000 &&
         isValidMood(data.mood) &&
+        (!('generatedImageUrl' in data) || (data.generatedImageUrl is string && data.generatedImageUrl.size() <= 450000)) &&
+        (!('imagePrompt' in data) || (data.imagePrompt is string && data.imagePrompt.size() <= 2000)) &&
+        (!('imageAspectRatio' in data) || (data.imageAspectRatio is string && data.imageAspectRatio.size() <= 16)) &&
+        (!('attachmentsMeta' in data) || (data.attachmentsMeta is string && data.attachmentsMeta.size() <= 20000)) &&
+        (!('sourcesJson' in data) || (data.sourcesJson is string && data.sourcesJson.size() <= 8000)) &&
+        (!('actionsJson' in data) || (data.actionsJson is string && data.actionsJson.size() <= 8000)) &&
         data.createdAt is timestamp;
     }
 
@@ -128,6 +134,7 @@ service cloud.firestore {
         (!('defaultDailyCredits' in data) || (data.defaultDailyCredits is int && data.defaultDailyCredits >= 0 && data.defaultDailyCredits <= 100000)) &&
         (!('vodafoneCashNumber' in data) || (data.vodafoneCashNumber is string && data.vodafoneCashNumber.size() <= 32)) &&
         (!('plans' in data) || (data.plans is list && data.plans.size() <= 12)) &&
+        (!('siteConfigJson' in data) || (data.siteConfigJson is string && data.siteConfigJson.size() <= 60000)) &&
         data.updatedAt is timestamp;
     }
 
@@ -318,7 +325,7 @@ service cloud.firestore {
             isOwner(userId) &&
             isValidMessage(incoming()) &&
             incoming().keys().hasAll(['ownerId', 'role', 'text', 'codeLanguage', 'codeText', 'mood', 'createdAt']) &&
-            incoming().keys().hasOnly(['ownerId', 'role', 'text', 'codeLanguage', 'codeText', 'mood', 'createdAt']) &&
+            incoming().keys().hasOnly(['ownerId', 'role', 'text', 'codeLanguage', 'codeText', 'mood', 'createdAt', 'generatedImageUrl', 'imagePrompt', 'imageAspectRatio', 'attachmentsMeta', 'sourcesJson', 'actionsJson']) &&
             incoming().createdAt == request.time &&
             exists(/databases/$(database)/documents/users/$(userId)/conversations/$(convId));
           allow update: if false;

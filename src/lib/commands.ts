@@ -36,15 +36,25 @@ export function normalizeArabic(input: string): string {
     .replace(/\s+/g, ' ');
 }
 
-export function matchLocalCommand(text: string, customCommands: LocalCommand[]): LocalCommand | null {
+export function matchLocalCommand(
+  text: string,
+  customCommands: LocalCommand[],
+  robotName?: string
+): LocalCommand | null {
   const normalized = normalizeArabic(text);
   if (!normalized || normalized.length > 80) return null;
 
+  const dynPrefix = robotName ? `يا ${normalizeArabic(robotName)} ` : '';
   const all = [...customCommands, ...BUILTIN_COMMANDS];
   for (const cmd of all) {
     const target = normalizeArabic(cmd.phrase);
     if (!target) continue;
-    if (normalized === target || normalized === `يا سعدون ${target}` || normalized === `يا بولت ${target}`) {
+    if (
+      normalized === target ||
+      (dynPrefix && normalized === `${dynPrefix}${target}`) ||
+      normalized === `يا سعدون ${target}` ||
+      normalized === `يا بولت ${target}`
+    ) {
       return cmd;
     }
   }

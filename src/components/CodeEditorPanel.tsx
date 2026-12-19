@@ -3,6 +3,7 @@ import { Copy, Check, Download, Play, MessageSquareCode } from 'lucide-react';
 import { ESP32_SAADOUN_SKETCH } from '../lib/esp32Sketch';
 
 interface CodeEditorPanelProps {
+  robotName?: string;
   code: string;
   language: string;
   onChangeCode: (next: string) => void;
@@ -19,9 +20,9 @@ const LANGUAGES = [
 ];
 
 const DEFAULT_HTML_PREVIEW = `<!doctype html>
-<html lang="ar" dir="rtl"><head><meta charset="utf-8" /><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1220;color:#e2e8f0;font-family:system-ui,sans-serif}.card{padding:24px 32px;border-radius:20px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);text-align:center}h1{color:#7dd3fc;margin:0 0 8px}</style></head><body><div class="card"><h1>أهلاً من محرر سعدون</h1><p>عدل الكود واضغط «تشغيل المعاينة» عشان تشوف النتيجة فوراً.</p></div></body></html>`;
+<html lang="ar" dir="rtl"><head><meta charset="utf-8" /><style>body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#0b1220;color:#e2e8f0;font-family:system-ui,sans-serif}.card{padding:24px 32px;border-radius:20px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.12);text-align:center}h1{color:#7dd3fc;margin:0 0 8px}</style></head><body><div class="card"><h1>أهلاً من محرر الأكواد</h1><p>عدل الكود واضغط «تشغيل المعاينة» عشان تشوف النتيجة فوراً.</p></div></body></html>`;
 
-export const CodeEditorPanel: React.FC<CodeEditorPanelProps> = ({ code, language, onChangeCode, onChangeLanguage, onAskSaadoun }) => {
+export const CodeEditorPanel: React.FC<CodeEditorPanelProps> = ({ robotName = 'سعدون', code, language, onChangeCode, onChangeLanguage, onAskSaadoun }) => {
   const [copied, setCopied] = useState(false);
   const [previewDoc, setPreviewDoc] = useState<string>(DEFAULT_HTML_PREVIEW);
   const [showPreview, setShowPreview] = useState(false);
@@ -35,7 +36,7 @@ export const CodeEditorPanel: React.FC<CodeEditorPanelProps> = ({ code, language
     const ext = LANGUAGES.find((l) => l.id === language)?.ext || 'txt';
     const blob = new Blob([code], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a'); a.href = url; a.download = `saadoun-code.${ext}`; a.click();
+    const a = document.createElement('a'); a.href = url; a.download = `robot-code.${ext}`; a.click();
     URL.revokeObjectURL(url);
   };
 
@@ -62,8 +63,8 @@ export const CodeEditorPanel: React.FC<CodeEditorPanelProps> = ({ code, language
               <Play className="w-3.5 h-3.5" /><span>تشغيل المعاينة</span>
             </button>
           )}
-          <button type="button" onClick={() => onAskSaadoun(`يا سعدون، راجع الكود ده (${language}) واشرحهولي أو حسّنه باختصار:\n\`\`\`${language}\n${code.slice(0, 4000)}\n\`\`\``)} className="glass-button flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-sky-200 min-h-[38px]">
-            <MessageSquareCode className="w-3.5 h-3.5" /><span>اسأل سعدون</span>
+          <button type="button" onClick={() => onAskSaadoun(`يا ${robotName}، راجع الكود ده (${language}) واشرحهولي أو حسّنه باختصار:\n\`\`\`${language}\n${code.slice(0, 4000)}\n\`\`\``)} className="glass-button flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-sky-200 min-h-[38px]">
+            <MessageSquareCode className="w-3.5 h-3.5" /><span>اسأل {robotName}</span>
           </button>
           <button type="button" onClick={() => void handleCopy()} className="glass-button flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs text-slate-200 min-h-[38px]">
             {copied ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}<span>{copied ? 'تم النسخ' : 'نسخ'}</span>

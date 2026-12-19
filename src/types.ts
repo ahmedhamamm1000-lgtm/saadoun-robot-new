@@ -261,4 +261,5 @@ export interface GlobalRobotSettings {
   defaultDailyCredits: number;
   vodafoneCashNumber: string;
   plans: PricingPlan[];
+  siteConfigJson?: string;
 }

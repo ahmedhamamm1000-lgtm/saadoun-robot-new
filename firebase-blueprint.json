@@ -107,6 +107,12 @@
         "codeLanguage": { "type": "string", "maxLength": 40 },
         "codeText": { "type": "string", "maxLength": 8000 },
         "mood": { "type": "string", "maxLength": 24 },
+        "generatedImageUrl": { "type": "string", "maxLength": 450000 },
+        "imagePrompt": { "type": "string", "maxLength": 2000 },
+        "imageAspectRatio": { "type": "string", "maxLength": 16 },
+        "attachmentsMeta": { "type": "string", "maxLength": 20000 },
+        "sourcesJson": { "type": "string", "maxLength": 8000 },
+        "actionsJson": { "type": "string", "maxLength": 8000 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerId", "role", "text", "codeLanguage", "codeText", "mood", "createdAt"]
@@ -130,6 +136,7 @@
       "description": "Global admin-controlled robot configuration, global AI prompt, credit limits, Vodafone Cash number, and pricing plans.",
       "type": "object",
       "properties": {
+        "appName": { "type": "string", "maxLength": 40 },
         "defaultVoice": { "type": "string", "enum": ["Puck", "Kore", "Charon", "Zephyr", "Fenrir"] },
         "searchEnabledByDefault": { "type": "boolean" },
         "guardSensitivity": { "type": "number" },
@@ -139,6 +146,7 @@
         "defaultDailyCredits": { "type": "integer" },
         "vodafoneCashNumber": { "type": "string", "maxLength": 32 },
         "plans": { "type": "array" },
+        "siteConfigJson": { "type": "string", "maxLength": 60000 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["defaultVoice", "searchEnabledByDefault", "guardSensitivity", "announcement", "maintenanceMode", "updatedAt"]

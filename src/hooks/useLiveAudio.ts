@@ -335,6 +335,10 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     isUserTalkingRef.current = false;
     setIsMuted(false);
     isMutedRef.current = false;
+    setLiveUserText('');
+    setLiveAssistantText('');
+    currentUserTurnRef.current = '';
+    currentAssistantTurnRef.current = '';
   }, [stopAllPlayback]);
 
   const attachMicCapture = useCallback((stream: MediaStream, sendAudioChunk: (base64Pcm: string) => void) => {
@@ -622,17 +626,19 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     setIsMuted((prev) => { const next = !prev; isMutedRef.current = next; return next; });
   }, []);
 
-  const sendLiveContextUpdate = useCallback((summary: string) => {
+  const sendLiveContextUpdate = useCallback((summary: string, overrides?: { robotName?: string; globalSystemPrompt?: string }) => {
+    const effectiveName = (overrides?.robotName ?? robotNameRef.current)?.slice(0, 40);
+    const effectiveGlobalPrompt = (overrides?.globalSystemPrompt ?? globalPromptRef.current)?.slice(0, 4000);
     const sendNow = (deviceContext: string) => {
       latestDeviceContextRef.current = deviceContext;
       if (directSessionRef.current) {
         try {
           directSessionRef.current.sendContextUpdate({
             systemInstruction: buildSaadounSystemPrompt({
-              robotName: robotNameRef.current?.slice(0, 40),
+              robotName: effectiveName,
               memorySummary: summary.slice(0, 2000),
               userName: userNameRef.current?.slice(0, 80),
-              globalSystemPrompt: globalPromptRef.current?.slice(0, 4000),
+              globalSystemPrompt: effectiveGlobalPrompt,
               userSystemPrompt: userPromptRef.current?.slice(0, 2000),
               deviceContext: deviceContext.slice(0, 2000),
               voiceMode: true,
@@ -643,10 +649,10 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({
           type: 'update_context',
-          robotName: robotNameRef.current,
+          robotName: effectiveName,
           memorySummary: summary,
           userName: userNameRef.current,
-          globalSystemPrompt: globalPromptRef.current,
+          globalSystemPrompt: effectiveGlobalPrompt,
           userSystemPrompt: userPromptRef.current,
           deviceContext,
         }));

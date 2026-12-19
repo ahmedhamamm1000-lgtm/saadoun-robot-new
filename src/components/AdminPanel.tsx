@@ -16,6 +16,7 @@ import {
   Eye,
   Check,
   Ban,
+  Wand2,
 } from 'lucide-react';
 import {
   GlobalRobotSettings,
@@ -25,6 +26,8 @@ import {
   VoiceOption,
 } from '../types';
 import { VOICE_OPTIONS } from '../lib/persona';
+import { parseSiteOverrides, serializeSiteOverrides } from '../lib/siteConfig';
+import { AdminAIVoiceEditor } from './AdminAIVoiceEditor';
 import {
   collection,
   doc,
@@ -46,9 +49,10 @@ interface AdminPanelProps {
   globalSettings: GlobalRobotSettings;
   onSignIn: () => void;
   onSettingsSaved: (next: GlobalRobotSettings) => void;
+  onSaveGlobalSettings?: (next: GlobalRobotSettings) => Promise<void>;
 }
 
-type AdminSection = 'general' | 'plans' | 'users' | 'requests';
+type AdminSection = 'ai' | 'general' | 'plans' | 'users' | 'requests';
 
 function todayIso(): string {
   return new Date().toISOString().slice(0, 10);
@@ -83,8 +87,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   globalSettings,
   onSignIn,
   onSettingsSaved,
+  onSaveGlobalSettings,
 }) => {
-  const [section, setSection] = useState<AdminSection>('general');
+  const [section, setSection] = useState<AdminSection>('ai');
   const [draft, setDraft] = useState<GlobalRobotSettings>(globalSettings);
   const [saving, setSaving] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
@@ -169,8 +174,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       dailyLimit: Math.max(0, Math.round(Number(p.dailyLimit) || 0)),
       description: String(p.description || '').slice(0, 180),
     }));
+    const currentOverrides = parseSiteOverrides(draft.siteConfigJson);
+    const nextAppName = String(draft.appName || 'سعدون').trim().slice(0, 40) || 'سعدون';
+    const nextSiteConfigJson = serializeSiteOverrides({
+      ...currentOverrides,
+      ...(nextAppName !== (globalSettings.appName || 'سعدون')
+        ? { appNameUpdatedAt: Date.now() }
+        : {}),
+    });
+
     const payload: GlobalRobotSettings = {
-      appName: String(draft.appName || 'سعدون').trim().slice(0, 40) || 'سعدون',
+      appName: nextAppName,
       defaultVoice: draft.defaultVoice,
       searchEnabledByDefault: Boolean(draft.searchEnabledByDefault),
       guardSensitivity: Math.max(5, Math.min(100, Number(draft.guardSensitivity) || 28)),
@@ -180,13 +194,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       defaultDailyCredits: Math.max(0, Math.min(100000, Math.round(Number(draft.defaultDailyCredits) || 0))),
       vodafoneCashNumber: String(draft.vodafoneCashNumber || '').slice(0, 32),
       plans: sanitizedPlans,
+      siteConfigJson: nextSiteConfigJson,
     };
     try {
-      await setDoc(doc(db, 'settings', 'globalConfig'), {
-        ...payload,
-        updatedAt: serverTimestamp(),
-      });
-      onSettingsSaved(payload);
+      if (onSaveGlobalSettings) {
+        await onSaveGlobalSettings(payload);
+      } else {
+        await setDoc(doc(db, 'settings', 'globalConfig'), {
+          ...payload,
+          updatedAt: serverTimestamp(),
+        });
+        onSettingsSaved(payload);
+      }
       setSavedNotice(true);
       setTimeout(() => setSavedNotice(false), 2600);
     } catch (err) {
@@ -195,6 +214,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setSaving(false);
     }
   };
+
+  const handleAiSave = useCallback(
+    async (next: GlobalRobotSettings) => {
+      if (onSaveGlobalSettings) {
+        await onSaveGlobalSettings(next);
+      } else {
+        await setDoc(doc(db, 'settings', 'globalConfig'), {
+          ...next,
+          updatedAt: serverTimestamp(),
+        });
+        onSettingsSaved(next);
+      }
+      setDraft(next);
+    },
+    [onSaveGlobalSettings, onSettingsSaved]
+  );
 
   const handleUpdateUser = async (
     uid: string,
@@ -371,6 +406,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   }
 
   const tabs: Array<{ id: AdminSection; label: string; icon: typeof Sparkles; badge?: number }> = [
+    { id: 'ai', label: 'المساعد الصوتي للتعديلات', icon: Wand2 },
     { id: 'general', label: 'البرومبت والإعدادات', icon: Sparkles },
     { id: 'plans', label: 'الخطط وفودافون كاش', icon: CreditCard },
     { id: 'users', label: 'المستخدمون والأرصدة', icon: Users, badge: users.length || undefined },
@@ -431,6 +467,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
+      {/* SECTION 0: Admin-Only AI Voice Site Editor */}
+      {section === 'ai' && (
+        <AdminAIVoiceEditor
+          isAdmin={isAdmin}
+          globalSettings={globalSettings}
+          onSaveGlobalSettings={handleAiSave}
+        />
+      )}
+
       {/* SECTION 1: Global Prompt & System Settings */}
       {section === 'general' && (
         <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-5 max-w-4xl">
@@ -450,7 +495,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           <div>
             <label className="block text-xs font-bold text-sky-200 mb-2">
-              اسم التطبيق في الهيدر العلوي (يظهر للجميع)
+              اسم الروبوت والتطبيق الرسمي (يُحدّث الهيدر وزر التحدث وذاكرة الذكاء الاصطناعي للجميع)
             </label>
             <input
               type="text"
@@ -475,7 +520,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               className="w-full bg-white/[0.05] border border-white/[0.12] rounded-2xl px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 leading-relaxed focus:outline-none focus:border-sky-400/50"
             />
             <div className="flex justify-between text-[11px] text-slate-400 mt-1">
-              <span>يُدمج مع شخصية سعدون وتخصيص كل مستخدم.</span>
+              <span>يُدمج مع شخصية {draft.appName || 'سعدون'} وتخصيص كل مستخدم.</span>
               <span className="tabular-nums">{draft.globalSystemPrompt.length} / 4000</span>
             </div>
           </div>

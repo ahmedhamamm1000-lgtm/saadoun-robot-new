@@ -6,6 +6,7 @@ import {
   Globe,
   Code2,
   Volume2,
+  VolumeX,
   ExternalLink,
   Loader2,
   MessageSquare,
@@ -42,10 +43,15 @@ import {
   ChatMessage,
   CitationSource,
   ConversationSummary,
+  FaceTheme,
+  RobotAccessory,
   SttProvider,
   TtsProvider,
 } from '../types';
 import { ALL_FILES_ACCEPT, readAnyFileAsAttachment } from '../lib/fileReader';
+import { detectImageGenerationIntent } from '../lib/geminiHelpers';
+import { isClientGeminiConfigured, transcribeAudioClient } from '../lib/geminiClient';
+import { SaadounFace } from './SaadounFace';
 import {
   GeneratedImageCard,
   ImageGenerationProgressCard,
@@ -69,6 +75,23 @@ interface ChatPanelProps {
   creditsLabel?: string;
   userAvatarUrl: string | null;
   robotAvatarUrl: string | null;
+  faceTheme?: FaceTheme;
+  customFaceColor?: string | null;
+  accessory?: RobotAccessory;
+  autoSpeakEnabled?: boolean;
+  onToggleAutoSpeak?: () => void;
+  welcomeTitle?: string;
+  welcomeSubtitle?: string;
+  quickPrompts?: string[];
+  showQuickPrompts?: boolean;
+  customChatSections?: Array<{
+    id: string;
+    title: string;
+    body: string;
+    badge?: string;
+    linkLabel?: string;
+    linkUrl?: string;
+  }>;
   floatingFaceOpen: boolean;
   isRecordingScreen: boolean;
   onToggleFloatingFace: () => void;
@@ -92,12 +115,14 @@ interface ChatPanelProps {
   onReportError?: (msg: string) => void;
 }
 
-const QUICK_PROMPTS = [
-  'مين اللي طورك وصممك يا سعدون؟',
-  'البس نظارة ذكية وحول للوضع الفاتح',
-  'البطارية عندي كام في المية دلوقتي؟',
-  'اشرحلي توصيل L298N مع ESP32 باختصار',
-];
+function getDefaultQuickPrompts(robotName: string): string[] {
+  return [
+    `مين اللي طورك وصممك يا ${robotName}؟`,
+    'البس نظارة ذكية وحول للوضع الفاتح',
+    'البطارية عندي كام في المية دلوقتي؟',
+    'اشرحلي توصيل L298N مع ESP32 باختصار',
+  ];
+}
 
 function renderSafeMessageContent(text: string, onOpenCode: (code: string, language: string) => void) {
   const parts = text.split(/(```[a-zA-Z0-9_+-]*\n[\s\S]*?```)/g);
@@ -159,6 +184,16 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   creditsLabel,
   userAvatarUrl,
   robotAvatarUrl,
+  faceTheme = 'ice',
+  customFaceColor = null,
+  accessory = 'none',
+  autoSpeakEnabled = false,
+  onToggleAutoSpeak,
+  welcomeTitle,
+  welcomeSubtitle,
+  quickPrompts,
+  showQuickPrompts = true,
+  customChatSections = [],
   floatingFaceOpen,
   isRecordingScreen,
   onToggleFloatingFace,
@@ -201,6 +236,8 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
+  const miniAudioLevelRef = useRef(0.1);
+  const miniSpectrumRef = useRef<number[]>([0.1, 0.2, 0.15, 0.25, 0.2, 0.15, 0.2, 0.12, 0.1]);
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) || null,
@@ -230,9 +267,10 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       });
   }, [conversations, searchQuery]);
 
+  const lastMsgTextLen = messages[messages.length - 1]?.text?.length || 0;
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages.length, isSending, isGeneratingImage]);
+  }, [messages.length, lastMsgTextLen, isSending, isGeneratingImage]);
 
   useEffect(() => {
     return () => {
@@ -297,6 +335,19 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
       setAttachments([]);
       await onGenerateOrEditImage(trimmed, firstImage?.dataUrl, aspectRatio);
       return;
+    }
+
+    // Automatically detect image generation prompts like "ارسم..." or "اصنع صورة..."
+    const hasNonImageFile = attachments.some((a) => a.kind !== 'image');
+    if (trimmed && !hasNonImageFile) {
+      const detected = detectImageGenerationIntent(trimmed);
+      if (detected.isImageRequest) {
+        const firstImage = attachments.find((a) => a.kind === 'image' && a.dataUrl);
+        setInput('');
+        setAttachments([]);
+        await onGenerateOrEditImage(detected.prompt || trimmed, firstImage?.dataUrl, aspectRatio);
+        return;
+      }
     }
 
     const toSend = attachments;
@@ -451,14 +502,22 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             reader.onerror = reject;
             reader.readAsDataURL(blob);
           });
-          const res = await fetch('/api/stt', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ audioBase64: base64, mimeType: blob.type || 'audio/webm', consentAccepted: true }),
-          });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error || 'تعذر تفريغ الصوت عبر Google STT.');
-          const transcript = String(data.transcript || '').trim();
+          let transcript = '';
+          if (isClientGeminiConfigured()) {
+            transcript = await transcribeAudioClient({
+              audioBase64: base64,
+              mimeType: blob.type || 'audio/webm',
+            });
+          } else {
+            const res = await fetch('/api/stt', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ audioBase64: base64, mimeType: blob.type || 'audio/webm', consentAccepted: true }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || 'تعذر تفريغ الصوت عبر Google STT.');
+            transcript = String(data.transcript || '').trim();
+          }
           if (!transcript) setVoiceNotice('لم يُلتقط كلام واضح.');
           else if (reviewTranscriptBeforeSend) setInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
           else void onSendMessage(transcript);
@@ -779,6 +838,21 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
               </button>
             )}
 
+            {onToggleAutoSpeak && (
+              <button
+                type="button"
+                onClick={onToggleAutoSpeak}
+                title={autoSpeakEnabled ? 'إيقاف النطق الصوتي التلقائي للردود' : 'تفعيل النطق الصوتي التلقائي للردود'}
+                aria-label={autoSpeakEnabled ? 'إيقاف النطق التلقائي' : 'تفعيل النطق التلقائي'}
+                className={`flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold transition-colors min-h-[34px] whitespace-nowrap ${
+                  autoSpeakEnabled ? 'bg-emerald-500/20 border border-emerald-400/35 text-emerald-200' : 'glass-button text-slate-300'
+                }`}
+              >
+                {autoSpeakEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{autoSpeakEnabled ? 'صوت تلقائي' : 'صوت'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onToggleSearch}
@@ -808,22 +882,54 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
 
           {messages.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center py-8">
-              <p className="text-lg font-bold text-slate-100 mb-1.5">أهلاً بيك يا هندسة، أنا {robotName}!</p>
-              <p className="text-sm text-slate-400 max-w-md mb-6 leading-relaxed">
-                ارفع صوراً أو ملفات PDF ونصوصاً لأحللها لك، فعّل وضع «صنع/تعديل صورة»، أو اطلب مني أي أمر مباشر.
+              <p className="text-lg font-bold text-slate-100 mb-1.5">
+                {welcomeTitle || `أهلاً بيك يا هندسة، أنا ${robotName}!`}
               </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-xl">
-                {QUICK_PROMPTS.map((q) => (
-                  <button
-                    key={q}
-                    type="button"
-                    onClick={() => void onSendMessage(q)}
-                    className="glass-button rounded-2xl px-4 py-3 text-right text-xs font-medium text-slate-200 hover:text-white min-h-[44px]"
-                  >
-                    {q}
-                  </button>
-                ))}
-              </div>
+              <p className="text-sm text-slate-400 max-w-md mb-6 leading-relaxed">
+                {welcomeSubtitle || 'ارفع صوراً أو ملفات PDF ونصوصاً لأحللها لك، فعّل وضع «صنع/تعديل صورة»، أو اطلب مني أي أمر مباشر.'}
+              </p>
+              {customChatSections.length > 0 && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-xl mb-5">
+                  {customChatSections.map((sec) => (
+                    <div key={sec.id} className="glass-surface rounded-2xl p-3.5 text-right space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-100">{sec.title}</span>
+                        {sec.badge && (
+                          <span className="text-[10px] font-bold text-sky-300 bg-sky-500/15 px-2 py-0.5 rounded-full">
+                            {sec.badge}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-300 leading-relaxed">{sec.body}</p>
+                      {sec.linkUrl && isSafeHttpUrl(sec.linkUrl) && (
+                        <a
+                          href={sec.linkUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-300 hover:text-sky-200 pt-1"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>{sec.linkLabel || 'فتح الرابط'}</span>
+                        </a>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {showQuickPrompts && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 w-full max-w-xl">
+                  {(quickPrompts && quickPrompts.length > 0 ? quickPrompts : getDefaultQuickPrompts(robotName)).map((q) => (
+                    <button
+                      key={q}
+                      type="button"
+                      onClick={() => void onSendMessage(q)}
+                      className="glass-button rounded-2xl px-4 py-3 text-right text-xs font-medium text-slate-200 hover:text-white min-h-[44px]"
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             messages.map((msg) => {
@@ -840,7 +946,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     ) : robotAvatarUrl ? (
                       <img src={robotAvatarUrl} alt={robotName} referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                     ) : (
-                      <span>س</span>
+                      <span>{robotName.slice(0, 1)}</span>
                     )}
                   </div>
                   <div
@@ -1006,9 +1112,31 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
             />
           )}
           {isSending && !isGeneratingImage && (
-            <div className="flex items-center gap-2.5 text-xs text-slate-400 pr-12">
-              <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
-              <span>{`${robotName} بيفكر في الرد...`}</span>
+            <div className="flex items-center gap-3 flex-row" role="status" aria-live="polite">
+              <div className="w-11 h-11 rounded-2xl overflow-hidden shrink-0 glass-surface flex items-center justify-center p-0.5">
+                <div className="w-10 h-10 flex items-center justify-center scale-[0.22] origin-center pointer-events-none">
+                  <SaadounFace
+                    robotName={robotName}
+                    mood="thinking"
+                    accessory={accessory}
+                    theme={faceTheme}
+                    customColor={customFaceColor}
+                    audioLevelRef={miniAudioLevelRef}
+                    spectrumRef={miniSpectrumRef}
+                    faceScale={1}
+                    animationSpeed={1.25}
+                    motionIntensity={0.8}
+                  />
+                </div>
+              </div>
+              <div className="glass-surface rounded-3xl px-4 py-3 flex items-center gap-3">
+                <span className="text-xs font-semibold text-sky-200">{`جاري التفكير...`}</span>
+                <span className="inline-flex items-center gap-1" aria-hidden="true">
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-300 animate-bounce [animation-delay:-0.2s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-300 animate-bounce [animation-delay:-0.1s]" />
+                  <span className="w-1.5 h-1.5 rounded-full bg-sky-300 animate-bounce" />
+                </span>
+              </div>
             </div>
           )}
           <div ref={endRef} />
