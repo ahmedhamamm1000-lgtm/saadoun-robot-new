@@ -1,0 +1,11 @@
+{
+  "name": "Remix سعدون — الروبوت الذكي التفاعلي",
+  "description": "مساعد روبوت ذكي متكامل باللهجة المصرية من ابتكار المهندس أحمد رمضان همام، يدعم المحادثة الصوتية الحية عبر Gemini Live API، الوجه التفاعلي SVG، وضع الحراسة، محرر الأكواد، وجسر ESP32.",
+  "requestFramePermissions": [
+    "microphone",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

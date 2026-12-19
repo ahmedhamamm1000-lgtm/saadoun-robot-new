@@ -1,0 +1,346 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net — default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---- Helper Primitives ----
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Admin strictly requires verified email matching the developer account or /admins allowlist
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'ahmedhamamm1001@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidVoice(v) {
+      return v is string && v in ['Puck', 'Kore', 'Charon', 'Zephyr', 'Fenrir'];
+    }
+
+    function isValidAccessory(a) {
+      return a is string && a in ['none', 'glasses', 'headset', 'halo', 'helmet', 'bowtie'];
+    }
+
+    function isValidMood(m) {
+      return m is string && m in ['idle', 'happy', 'thinking', 'listening', 'speaking', 'surprised', 'sad', 'calm', 'alert', 'sleeping'];
+    }
+
+    // ---- Validation Blueprints ----
+    function isValidUserProfile(data) {
+      return data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() <= 80 &&
+        data.photoURL is string && data.photoURL.size() <= 200000 &&
+        data.role is string && data.role in ['user', 'admin'] &&
+        data.plan is string && data.plan in ['free', 'pro', 'founder'] &&
+        data.robotName is string && data.robotName.size() > 0 && data.robotName.size() <= 40 &&
+        isValidVoice(data.voice) &&
+        isValidAccessory(data.accessory) &&
+        (!('username' in data) || (data.username is string && data.username.size() <= 40)) &&
+        (!('userSystemPrompt' in data) || (data.userSystemPrompt is string && data.userSystemPrompt.size() <= 2000)) &&
+        (!('dailyCreditsLimit' in data) || (data.dailyCreditsLimit is int && data.dailyCreditsLimit >= 0 && data.dailyCreditsLimit <= 100000)) &&
+        (!('dailyCreditsUsed' in data) || (data.dailyCreditsUsed is int && data.dailyCreditsUsed >= 0 && data.dailyCreditsUsed <= 100000)) &&
+        (!('bonusCredits' in data) || (data.bonusCredits is int && data.bonusCredits >= 0 && data.bonusCredits <= 1000000)) &&
+        (!('lastCreditDate' in data) || (data.lastCreditDate is string && data.lastCreditDate.size() <= 16)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateProfile(data) {
+      return data.ownerId is string && data.ownerId == request.auth.uid &&
+        data.email is string && data.email.size() <= 160 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMemoryFact(data) {
+      return data.ownerId is string && data.ownerId == request.auth.uid &&
+        data.content is string && data.content.size() > 0 && data.content.size() <= 400 &&
+        data.category is string && data.category in ['identity', 'preference', 'project', 'note'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidConversation(data) {
+      return data.ownerId is string && data.ownerId == request.auth.uid &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 100 &&
+        data.lastMessage is string && data.lastMessage.size() <= 160 &&
+        data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 100000 &&
+        (!('pinned' in data) || data.pinned is bool) &&
+        (!('isolateMemory' in data) || data.isolateMemory is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.ownerId is string && data.ownerId == request.auth.uid &&
+        data.role is string && data.role in ['user', 'assistant'] &&
+        data.text is string && data.text.size() > 0 && data.text.size() <= 12000 &&
+        data.codeLanguage is string && data.codeLanguage.size() <= 40 &&
+        data.codeText is string && data.codeText.size() <= 8000 &&
+        isValidMood(data.mood) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGuardLog(data) {
+      return data.ownerId is string && data.ownerId == request.auth.uid &&
+        data.recognized is bool &&
+        data.isDeveloper is bool &&
+        data.alertLevel is string && data.alertLevel in ['safe', 'welcome', 'warning', 'alert'] &&
+        data.summary is string && data.summary.size() <= 400 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGlobalSettings(data) {
+      return isValidVoice(data.defaultVoice) &&
+        data.searchEnabledByDefault is bool &&
+        data.guardSensitivity is number && data.guardSensitivity >= 5 && data.guardSensitivity <= 100 &&
+        data.announcement is string && data.announcement.size() <= 300 &&
+        data.maintenanceMode is bool &&
+        (!('appName' in data) || (data.appName is string && data.appName.size() <= 40)) &&
+        (!('globalSystemPrompt' in data) || (data.globalSystemPrompt is string && data.globalSystemPrompt.size() <= 4000)) &&
+        (!('defaultDailyCredits' in data) || (data.defaultDailyCredits is int && data.defaultDailyCredits >= 0 && data.defaultDailyCredits <= 100000)) &&
+        (!('vodafoneCashNumber' in data) || (data.vodafoneCashNumber is string && data.vodafoneCashNumber.size() <= 32)) &&
+        (!('plans' in data) || (data.plans is list && data.plans.size() <= 12)) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRechargeRequest(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128 &&
+        data.userDisplayName is string && data.userDisplayName.size() <= 80 &&
+        data.planId is string && data.planId.size() <= 64 &&
+        data.planName is string && data.planName.size() <= 80 &&
+        data.amountEgp is number && data.amountEgp >= 0 && data.amountEgp <= 1000000 &&
+        data.creditsToAdd is int && data.creditsToAdd >= 0 && data.creditsToAdd <= 1000000 &&
+        (!('newDailyLimit' in data) || (data.newDailyLimit is int && data.newDailyLimit >= 0 && data.newDailyLimit <= 100000)) &&
+        data.senderPhone is string && data.senderPhone.size() <= 32 &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 400)) &&
+        data.screenshotDataUrl is string && data.screenshotDataUrl.size() > 10 && data.screenshotDataUrl.size() <= 550000 &&
+        data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 400)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // ---- Startup Connection Test ----
+    match /test/connection {
+      allow get: if true;
+      allow write: if false;
+    }
+
+    // ---- Admins Allowlist ----
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
+      allow list, write: if false;
+    }
+
+    // ---- Global Settings (readable by signed-in and guests for pricing/prompt display) ----
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if false;
+      allow create, update: if isAdmin() &&
+        isValidId(settingId) &&
+        isValidGlobalSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    // ---- Username Reservation Lookup (no passwords stored!) ----
+    match /usernames/{username} {
+      allow get: if username is string && username.size() >= 3 && username.size() <= 40;
+      allow list: if false;
+      allow create: if isSignedIn() &&
+        username is string && username.size() >= 3 && username.size() <= 40 &&
+        username.matches('^[a-z0-9_\\.\\-]+$') &&
+        incoming().uid == request.auth.uid &&
+        incoming().email is string && incoming().email.size() <= 160 &&
+        incoming().createdAt == request.time;
+      allow update, delete: if isAdmin();
+    }
+
+    // ---- Recharge Requests (Vodafone Cash + Screenshot) ----
+    match /rechargeRequests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerId == request.auth.uid);
+      allow create: if isSignedIn() &&
+        isValidId(requestId) &&
+        isValidRechargeRequest(incoming()) &&
+        incoming().id == requestId &&
+        incoming().ownerId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isAdmin() &&
+        isValidId(requestId) &&
+        isValidRechargeRequest(incoming()) &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(requestId);
+    }
+
+    // ---- Users (Public Preferences & Credits — No Email PII) ----
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+        isValidId(userId) &&
+        isOwner(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        incoming().role == 'user' &&
+        incoming().plan == 'free' &&
+        (!('bonusCredits' in incoming()) || incoming().bonusCredits == 0) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Admin manages plans & user credits
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'dailyCreditsLimit', 'dailyCreditsUsed', 'bonusCredits', 'lastCreditDate', 'updatedAt'])) ||
+          // Owner updates profile, robot appearance, voice, personal prompt, OR increments own usage counter (never bonusCredits or plan!)
+          (isOwner(userId) && incoming().role == existing().role && incoming().plan == existing().plan &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['voice', 'accessory', 'robotName', 'displayName', 'photoURL', 'userSystemPrompt', 'updatedAt'])) ||
+          (isOwner(userId) && incoming().role == existing().role && incoming().plan == existing().plan &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['dailyCreditsUsed', 'bonusCredits', 'lastCreditDate', 'updatedAt']) &&
+            (!('bonusCredits' in incoming()) ||
+              ('bonusCredits' in existing() && incoming().bonusCredits <= existing().bonusCredits) ||
+              (!('bonusCredits' in existing()) && incoming().bonusCredits == 0)))
+        );
+
+      allow delete: if isAdmin() && isValidId(userId);
+
+      // ---- Isolated Private PII (Email) ----
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if isOwner(userId) || isAdmin();
+        allow create, update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(docId) &&
+          isOwner(userId) &&
+          isValidPrivateProfile(incoming()) &&
+          incoming().keys().hasAll(['ownerId', 'email', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'email', 'updatedAt']) &&
+          incoming().updatedAt == request.time;
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      // ---- Persistent Memory Facts ----
+      match /memories/{memoryId} {
+        allow get: if isValidId(userId) && isValidId(memoryId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isOwner(userId) &&
+          isValidMemoryFact(incoming()) &&
+          incoming().keys().hasAll(['ownerId', 'content', 'category', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'content', 'category', 'createdAt', 'updatedAt']) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(memoryId) &&
+          isOwner(userId) &&
+          isValidMemoryFact(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['content', 'category', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(memoryId) && (isOwner(userId) || isAdmin());
+      }
+
+      // ---- Isolated Conversations ----
+      match /conversations/{convId} {
+        allow get: if isValidId(userId) && isValidId(convId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(convId) &&
+          isOwner(userId) &&
+          isValidConversation(incoming()) &&
+          incoming().keys().hasAll(['ownerId', 'title', 'lastMessage', 'messageCount', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'title', 'lastMessage', 'messageCount', 'pinned', 'isolateMemory', 'createdAt', 'updatedAt']) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(convId) &&
+          isOwner(userId) &&
+          isValidConversation(incoming()) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'lastMessage', 'messageCount', 'pinned', 'isolateMemory', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(convId) && (isOwner(userId) || isAdmin());
+
+        // ---- Conversation Messages ----
+        match /messages/{msgId} {
+          allow get: if isValidId(userId) && isValidId(convId) && isValidId(msgId) && (isOwner(userId) || isAdmin());
+          allow list: if isSignedIn() && (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+          allow create: if isSignedIn() &&
+            isValidId(userId) &&
+            isValidId(convId) &&
+            isValidId(msgId) &&
+            isOwner(userId) &&
+            isValidMessage(incoming()) &&
+            incoming().keys().hasAll(['ownerId', 'role', 'text', 'codeLanguage', 'codeText', 'mood', 'createdAt']) &&
+            incoming().keys().hasOnly(['ownerId', 'role', 'text', 'codeLanguage', 'codeText', 'mood', 'createdAt']) &&
+            incoming().createdAt == request.time &&
+            exists(/databases/$(database)/documents/users/$(userId)/conversations/$(convId));
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(convId) && isValidId(msgId) && (isOwner(userId) || isAdmin());
+        }
+      }
+
+      // ---- Guard Mode Logs ----
+      match /guardLogs/{logId} {
+        allow get: if isValidId(userId) && isValidId(logId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(logId) &&
+          isOwner(userId) &&
+          isValidGuardLog(incoming()) &&
+          incoming().keys().hasAll(['ownerId', 'recognized', 'isDeveloper', 'alertLevel', 'summary', 'createdAt']) &&
+          incoming().keys().hasOnly(['ownerId', 'recognized', 'isDeveloper', 'alertLevel', 'summary', 'createdAt']) &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(logId) && (isOwner(userId) || isAdmin());
+      }
+    }
+  }
+}

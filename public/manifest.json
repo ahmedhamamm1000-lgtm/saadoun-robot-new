@@ -1,0 +1,20 @@
+{
+  "id": "/",
+  "name": "سعدون — الروبوت الذكي التفاعلي",
+  "short_name": "سعدون",
+  "description": "روبوت ذكي تفاعلي باللهجة المصرية من ابتكار المهندس أحمد رمضان همام، يدعم الصوت الحي والوجه التفاعلي وجسر ESP32.",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "theme_color": "#07090F",
+  "background_color": "#07090F",
+  "categories": ["productivity", "utilities", "education"],
+  "icons": [
+    { "src": "/pwa-192x192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/pwa-512x512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/pwa-maskable-512x512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

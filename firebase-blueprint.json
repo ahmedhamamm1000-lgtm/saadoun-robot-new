@@ -1,0 +1,159 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile, robot preferences, daily credit balance, and personal AI prompt (no email PII).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "username": { "type": "string", "maxLength": 40 },
+        "photoURL": { "type": "string", "maxLength": 200000 },
+        "role": { "type": "string", "enum": ["user", "admin"] },
+        "plan": { "type": "string", "enum": ["free", "pro", "founder"] },
+        "robotName": { "type": "string", "maxLength": 40 },
+        "voice": { "type": "string", "enum": ["Puck", "Kore", "Charon", "Zephyr", "Fenrir"] },
+        "accessory": { "type": "string", "enum": ["none", "glasses", "headset", "halo", "helmet", "bowtie"] },
+        "userSystemPrompt": { "type": "string", "maxLength": 2000 },
+        "dailyCreditsLimit": { "type": "integer" },
+        "dailyCreditsUsed": { "type": "integer" },
+        "bonusCredits": { "type": "integer" },
+        "lastCreditDate": { "type": "string", "maxLength": 16 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "photoURL", "role", "plan", "robotName", "voice", "accessory", "createdAt", "updatedAt"]
+    },
+    "UsernameMapping": {
+      "title": "UsernameMapping",
+      "description": "Maps a unique lowercase username to its synthetic Firebase Auth email.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "RechargeRequest": {
+      "title": "RechargeRequest",
+      "description": "User recharge request submitted via Vodafone Cash with receipt screenshot.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "userDisplayName": { "type": "string", "maxLength": 80 },
+        "planId": { "type": "string", "maxLength": 64 },
+        "planName": { "type": "string", "maxLength": 80 },
+        "amountEgp": { "type": "number" },
+        "creditsToAdd": { "type": "integer" },
+        "newDailyLimit": { "type": "integer" },
+        "senderPhone": { "type": "string", "maxLength": 32 },
+        "note": { "type": "string", "maxLength": 400 },
+        "screenshotDataUrl": { "type": "string", "maxLength": 550000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNote": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "userDisplayName", "planId", "planName", "amountEgp", "creditsToAdd", "senderPhone", "screenshotDataUrl", "status", "createdAt", "updatedAt"]
+    },
+    "PrivateProfile": {
+      "title": "PrivateProfile",
+      "description": "Isolated PII document storing user email.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "email", "updatedAt"]
+    },
+    "MemoryFact": {
+      "title": "MemoryFact",
+      "description": "Persistent memory note remembered by the robot.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "content": { "type": "string", "maxLength": 400 },
+        "category": { "type": "string", "enum": ["identity", "preference", "project", "note"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "content", "category", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Isolated chat thread metadata.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 100 },
+        "lastMessage": { "type": "string", "maxLength": 160 },
+        "messageCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "lastMessage", "messageCount", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Single message inside an isolated conversation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "text": { "type": "string", "maxLength": 12000 },
+        "codeLanguage": { "type": "string", "maxLength": 40 },
+        "codeText": { "type": "string", "maxLength": 8000 },
+        "mood": { "type": "string", "maxLength": 24 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "role", "text", "codeLanguage", "codeText", "mood", "createdAt"]
+    },
+    "GuardLog": {
+      "title": "GuardLog",
+      "description": "Camera on-demand scene analysis log.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "recognized": { "type": "boolean" },
+        "isDeveloper": { "type": "boolean" },
+        "alertLevel": { "type": "string", "enum": ["safe", "welcome", "warning", "alert"] },
+        "summary": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "recognized", "isDeveloper", "alertLevel", "summary", "createdAt"]
+    },
+    "GlobalSettings": {
+      "title": "GlobalSettings",
+      "description": "Global admin-controlled robot configuration, global AI prompt, credit limits, Vodafone Cash number, and pricing plans.",
+      "type": "object",
+      "properties": {
+        "defaultVoice": { "type": "string", "enum": ["Puck", "Kore", "Charon", "Zephyr", "Fenrir"] },
+        "searchEnabledByDefault": { "type": "boolean" },
+        "guardSensitivity": { "type": "number" },
+        "announcement": { "type": "string", "maxLength": 300 },
+        "maintenanceMode": { "type": "boolean" },
+        "globalSystemPrompt": { "type": "string", "maxLength": 4000 },
+        "defaultDailyCredits": { "type": "integer" },
+        "vodafoneCashNumber": { "type": "string", "maxLength": 32 },
+        "plans": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["defaultVoice", "searchEnabledByDefault", "guardSensitivity", "announcement", "maintenanceMode", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": { "$ref": "UserProfile" } },
+    "/usernames/{username}": { "schema": { "$ref": "UsernameMapping" } },
+    "/rechargeRequests/{requestId}": { "schema": { "$ref": "RechargeRequest" } },
+    "/users/{userId}/private/{docId}": { "schema": { "$ref": "PrivateProfile" } },
+    "/users/{userId}/memories/{memoryId}": { "schema": { "$ref": "MemoryFact" } },
+    "/users/{userId}/conversations/{convId}": { "schema": { "$ref": "Conversation" } },
+    "/users/{userId}/conversations/{convId}/messages/{msgId}": { "schema": { "$ref": "Message" } },
+    "/users/{userId}/guardLogs/{logId}": { "schema": { "$ref": "GuardLog" } },
+    "/settings/{settingId}": { "schema": { "$ref": "GlobalSettings" } },
+    "/admins/{adminUid}": { "schema": { "type": "object" } }
+  }
+}

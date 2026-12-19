@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>غير متصل بالإنترنت — سعدون</title>
+    <style>
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: #07090f;
+        color: #f1f5f9;
+        font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+        padding: 20px;
+      }
+      .card {
+        max-width: 460px;
+        width: 100%;
+        background: rgba(255, 255, 255, 0.06);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        border-radius: 24px;
+        padding: 28px;
+        line-height: 1.7;
+      }
+      h1 { font-size: 20px; margin: 0 0 8px; color: #7dd3fc; }
+      p { font-size: 14px; color: #cbd5e1; margin: 0 0 14px; }
+      ul { margin: 0 0 20px; padding-right: 18px; color: #e2e8f0; font-size: 13px; }
+      li { margin-bottom: 6px; }
+      button {
+        width: 100%;
+        border: none;
+        border-radius: 14px;
+        background: #38bdf8;
+        color: #020617;
+        font-weight: 700;
+        font-size: 14px;
+        padding: 12px;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>أنت حالياً بدون اتصال بالإنترنت</h1>
+      <p>
+        خدمات الذكاء الاصطناعي والصوت السحابي من Google (الدردشة الحية، النطق السحابي، التفريغ السحابي، وتحليل الصور)
+        لا تعمل دون اتصال بالإنترنت.
+      </p>
+      <p><strong>المزايا المحلية المتاحة أثناء انقطاع الشبكة:</strong></p>
+      <ul>
+        <li>تصفح المحادثات والذكريات المحفوظة محلياً في IndexedDB</li>
+        <li>تخصيص مظهر وجه الروبوت وتبديل الوضع الليلي والنهاري</li>
+        <li>تنفيذ الأوامر المحلية داخل الواجهة</li>
+        <li>إدارة قوائم المزامنة المؤقتة (تُرفع عند عودة الاتصال)</li>
+      </ul>
+      <button onclick="location.reload()">إعادة المحاولة الآن</button>
+    </main>
+  </body>
+</html>
