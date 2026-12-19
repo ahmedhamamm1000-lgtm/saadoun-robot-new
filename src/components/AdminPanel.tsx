@@ -1032,3 +1032,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     </div>
   );
 };
+// تضاف دالة الحذف وزر الحذف في قسم عرض المستخدمين داخل AdminPanel.tsx
+const handleDeleteUser = async (userId: string) => {
+  if (!confirm('هل أنت متأكد من حذف هذا المستخدم نهائياً؟')) return;
+  try {
+    await deleteDoc(doc(db, 'users', userId));
+    setUsers(users.filter(u => u.uid !== userId));
+    alert('تم حذف المستخدم بنجاح');
+  } catch (err) {
+    console.error(err);
+    alert('فشل حذف المستخدم');
+  }
+};
