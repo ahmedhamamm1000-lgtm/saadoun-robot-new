@@ -436,9 +436,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
 
         {tab === 'username_signup' && (
           <form onSubmit={(e) => void handleUsernameOnlySignup(e)} className="space-y-3">
-            <p className="text-[11px] text-slate-300 leading-relaxed text-center">
-              أنشئ حساباً جديداً سريعاً باسم مستخدم وكلمة مرور دون الحاجة لبريد، ويمكنك ربط حساب Google لاحقاً من الإعدادات.
-            </p>
+            <div className="rounded-2xl bg-amber-500/10 border border-amber-400/25 px-3 py-2 text-[11px] text-amber-200 leading-relaxed text-center">
+              تنبيه: هذا التبويب لإنشاء <strong>حساب جديد منفصل</strong> فقط. لو عندك حساب Google (أو حساب مدير) وعايز تربط له اسم مستخدم وكلمة مرور بنفس صلاحياته، ادخل بـ Google أولاً ثم افتح <strong>إعدادات الحساب &gt; الأمان</strong>.
+            </div>
             <div className="relative">
               <User className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
               <input

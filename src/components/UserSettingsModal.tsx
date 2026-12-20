@@ -59,6 +59,8 @@ interface UserSettingsModalProps {
     userSystemPrompt: string;
   }) => Promise<void>;
   onUsernameUpdated: (username: string) => void;
+  onAuthRefreshed?: () => Promise<void>;
+  planExpiresAt?: string;
   onOpenFullCustomization: () => void;
   onOpenRecharge: () => void;
   onSignOut: () => Promise<void>;
@@ -104,6 +106,8 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
   customization,
   onSaveProfile,
   onUsernameUpdated,
+  onAuthRefreshed,
+  planExpiresAt,
   onOpenFullCustomization,
   onOpenRecharge,
   onSignOut,
@@ -194,7 +198,9 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
 
     setAuthBusy('username');
     try {
-      const targetEmail = (user.email || getSyntheticEmailForUsername(cleanUser)).trim().toLowerCase();
+      // Preserve real verified email (critical for admin role retention!)
+      const realEmail = (user.email || userEmail || '').trim().toLowerCase();
+      const targetEmail = realEmail || getSyntheticEmailForUsername(cleanUser);
       const targetRef = doc(db, 'usernames', cleanUser);
       const existingSnap = await getDoc(targetRef);
       if (existingSnap.exists() && existingSnap.data().uid !== user.uid) {
@@ -208,6 +214,12 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
           email: targetEmail,
           createdAt: serverTimestamp(),
         });
+      } else if (existingSnap.data().email !== targetEmail && isAdmin) {
+        await setDoc(
+          targetRef,
+          { uid: user.uid, email: targetEmail, createdAt: serverTimestamp() },
+          { merge: true }
+        );
       }
 
       // Clean up previous username owned by this user so no stale mappings remain
@@ -276,13 +288,15 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
           }
         }
         await user.reload().catch(() => undefined);
+        await user.getIdToken(true).catch(() => undefined);
+        if (onAuthRefreshed) await onAuthRefreshed();
         setProviderTick((t) => t + 1);
         setNewPasswordInput('');
         setConfirmPasswordInput('');
         setAuthSuccess(
           currentUsername
-            ? `تم ربط كلمة المرور بنجاح! يمكنك الآن الدخول بنفس الحساب عبر Google أو عبر (${providerStatus.email}) أو عبر اسم المستخدم (@${currentUsername})!`
-            : `تم ربط كلمة المرور بنجاح! يمكنك الآن الدخول بنفس الحساب عبر Google أو عبر (${providerStatus.email}) وكلمة المرور. وأضف اسم مستخدم بالأعلى إن أردت.`
+            ? `تم ربط كلمة المرور بنجاح مع الحفاظ على نفس الحساب وكافة صلاحياتك${isAdmin ? ' (بما فيها صلاحية الإدارة)' : ''}! يمكنك الآن الدخول بـ Google أو (${providerStatus.email}) أو (@${currentUsername}).`
+            : `تم ربط كلمة المرور بنجاح مع الحفاظ على نفس الحساب وكافة صلاحياتك${isAdmin ? ' (بما فيها صلاحية الإدارة)' : ''}! يمكنك الآن الدخول بـ Google أو (${providerStatus.email}).`
         );
       } else {
         // Already has password -> update it cleanly
@@ -301,10 +315,13 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
             throw updErr;
           }
         }
+        await user.reload().catch(() => undefined);
+        await user.getIdToken(true).catch(() => undefined);
+        if (onAuthRefreshed) await onAuthRefreshed();
         setCurrentPasswordInput('');
         setNewPasswordInput('');
         setConfirmPasswordInput('');
-        setAuthSuccess('تم تحديث كلمة المرور بنجاح لنفس الحساب.');
+        setAuthSuccess('تم تحديث كلمة المرور بنجاح لنفس الحساب مع الاحتفاظ بكافة الصلاحيات.');
       }
     } catch (err) {
       setAuthError(getArabicAccountLinkError(err));
@@ -321,6 +338,8 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
     try {
       await linkWithPopup(user, googleProvider);
       await user.reload().catch(() => undefined);
+      await user.getIdToken(true).catch(() => undefined);
+      if (onAuthRefreshed) await onAuthRefreshed();
       if (user.email) {
         await setDoc(
           doc(db, 'users', user.uid, 'private', 'profile'),
@@ -329,7 +348,7 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
         );
       }
       setProviderTick((t) => t + 1);
-      setAuthSuccess('تم ربط حساب Google بنفس حسابك بنجاح! كل محادثاتك ورصيدك محفوظة وموحدة.');
+      setAuthSuccess('تم ربط حساب Google بنفس حسابك بنجاح! كل محادثاتك ورصيدك وصلاحياتك محفوظة وموحدة.');
     } catch (err) {
       setAuthError(getArabicAccountLinkError(err));
     } finally {
@@ -508,6 +527,11 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
                 <Link2 className="w-4 h-4 text-sky-300" />
                 <span>طرق الدخول المربوطة بهذا الحساب الواحد</span>
               </div>
+              {isAdmin && (
+                <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/30 px-3 py-2 text-[11px] text-emerald-200 leading-relaxed">
+                  حساب مدير نظام نشط: ربط اسم المستخدم وكلمة المرور من هنا يربطهما بنفس حسابك وبنفس UID وبنفس بريد Google الموثّق، فتبقى صلاحية لوحة الإدارة كاملة عند الدخول بأي طريقة.
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
                 <div className={`rounded-xl px-3 py-2 border flex items-center justify-between ${providerStatus.hasGoogle ? 'bg-emerald-500/10 border-emerald-400/25 text-emerald-200' : 'bg-white/[0.03] border-white/[0.08] text-slate-400'}`}>
                   <span>Google</span>
@@ -688,6 +712,9 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
             <div className="glass-surface rounded-2xl p-4 space-y-1.5 text-xs text-slate-300">
               <p className="font-bold text-slate-100">معلومات الحساب</p>
               <p>نوع الخطة الحالية: <strong className="text-sky-300">{planName}</strong></p>
+              {planExpiresAt && (
+                <p>تاريخ انتهاء الباقة: <strong className="text-amber-200">{new Date(planExpiresAt).toLocaleDateString('ar-EG')}</strong></p>
+              )}
               {currentUsername && <p>اسم المستخدم المربوط: <strong className="text-emerald-300" dir="ltr">@{currentUsername}</strong></p>}
               {providerStatus.email && !providerStatus.isSyntheticEmail && (
                 <p>البريد الأساسي: <strong className="text-slate-100" dir="ltr">{providerStatus.email}</strong></p>

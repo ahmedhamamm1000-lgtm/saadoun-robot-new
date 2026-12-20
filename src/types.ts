@@ -173,11 +173,20 @@ export interface GuardEvent {
   createdAt: number;
 }
 
+export interface UserFeatureFlags {
+  liveVoice?: boolean;
+  imageGen?: boolean;
+  webSearch?: boolean;
+  guardCamera?: boolean;
+  codeEditor?: boolean;
+}
+
 export interface RobotCustomization {
   robotName: string;
   userDisplayNameOverride: string;
   userSystemPrompt: string;
   accessory: RobotAccessory;
+  accessories?: RobotAccessory[];
   theme: FaceTheme;
   customFaceColor?: string | null;
   themeMode: ThemeMode;
@@ -250,13 +259,44 @@ export interface UserProfileRecord {
   robotName: string;
   voice: VoiceOption;
   accessory: RobotAccessory;
+  accessories?: RobotAccessory[];
   userSystemPrompt?: string;
   dailyCreditsLimit?: number;
   dailyCreditsUsed?: number;
   bonusCredits?: number;
   lastCreditDate?: string;
+  isBanned?: boolean;
+  banReason?: string;
+  banUntil?: string;
+  planExpiresAt?: string;
+  adminNotice?: string;
+  featureFlags?: UserFeatureFlags;
   createdAt?: unknown;
   updatedAt?: unknown;
+}
+
+export interface AuditLogRecord {
+  id: string;
+  action:
+    | 'user_edit'
+    | 'user_ban'
+    | 'user_unban'
+    | 'user_delete'
+    | 'credits_update'
+    | 'plan_change'
+    | 'feature_flags'
+    | 'bulk_action'
+    | 'recharge_approved'
+    | 'recharge_rejected'
+    | 'explorer_delete';
+  targetUid: string;
+  targetName: string;
+  adminUid: string;
+  adminEmail: string;
+  summary: string;
+  oldValue?: string;
+  newValue?: string;
+  createdAt?: unknown;
 }
 
 export interface GlobalRobotSettings {

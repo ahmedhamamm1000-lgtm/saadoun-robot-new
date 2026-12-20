@@ -14,11 +14,18 @@
         "robotName": { "type": "string", "maxLength": 40 },
         "voice": { "type": "string", "enum": ["Puck", "Kore", "Charon", "Zephyr", "Fenrir"] },
         "accessory": { "type": "string", "enum": ["none", "glasses", "headset", "halo", "helmet", "bowtie"] },
+        "accessories": { "type": "array", "maxItems": 6 },
         "userSystemPrompt": { "type": "string", "maxLength": 2000 },
         "dailyCreditsLimit": { "type": "integer" },
         "dailyCreditsUsed": { "type": "integer" },
         "bonusCredits": { "type": "integer" },
         "lastCreditDate": { "type": "string", "maxLength": 16 },
+        "isBanned": { "type": "boolean" },
+        "banReason": { "type": "string", "maxLength": 400 },
+        "banUntil": { "type": "string", "maxLength": 40 },
+        "planExpiresAt": { "type": "string", "maxLength": 40 },
+        "adminNotice": { "type": "string", "maxLength": 500 },
+        "featureFlags": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -150,12 +157,31 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["defaultVoice", "searchEnabledByDefault", "guardSensitivity", "announcement", "maintenanceMode", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable log of admin moderation, credit, plan, feature flag, bulk, and deletion actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string" },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetName": { "type": "string", "maxLength": 100 },
+        "adminUid": { "type": "string", "maxLength": 128 },
+        "adminEmail": { "type": "string", "maxLength": 160 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "oldValue": { "type": "string", "maxLength": 400 },
+        "newValue": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "action", "targetUid", "targetName", "adminUid", "adminEmail", "summary", "createdAt"]
     }
   },
   "firestore": {
     "/users/{userId}": { "schema": { "$ref": "UserProfile" } },
     "/usernames/{username}": { "schema": { "$ref": "UsernameMapping" } },
     "/rechargeRequests/{requestId}": { "schema": { "$ref": "RechargeRequest" } },
+    "/auditLogs/{logId}": { "schema": { "$ref": "AuditLog" } },
     "/users/{userId}/private/{docId}": { "schema": { "$ref": "PrivateProfile" } },
     "/users/{userId}/memories/{memoryId}": { "schema": { "$ref": "MemoryFact" } },
     "/users/{userId}/conversations/{convId}": { "schema": { "$ref": "Conversation" } },

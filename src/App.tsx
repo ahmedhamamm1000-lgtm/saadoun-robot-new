@@ -23,6 +23,9 @@ import {
   User as UserIcon,
   Wand2,
   ExternalLink,
+  Bell,
+  Ban,
+  X,
 } from 'lucide-react';
 import {
   onAuthStateChanged,
@@ -52,12 +55,25 @@ import {
   testFirestoreConnection,
 } from './lib/firebase';
 import {
+  clearAllAccessories,
+  normalizeAccessories,
+  primaryAccessoryFromList,
+  wearAllAccessories,
+} from './lib/accessories';
+import {
+  DEFAULT_FEATURE_FLAGS,
+  formatDateAr,
+  isUserBanActive,
+  resolveUserFeatureFlags,
+} from './components/admin/adminUserUtils';
+import {
   ActiveTab,
   AIActionButton,
   ChatAttachment,
   ChatMessage,
   ConversationSummary,
   FaceTheme,
+  UserFeatureFlags,
   FloatingFacePosition,
   GlobalRobotSettings,
   GuardEvent,
@@ -322,7 +338,12 @@ export default function App() {
   // Auth state
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const isAdmin = Boolean(user && user.email === ADMIN_EMAIL && user.emailVerified);
+  const [isListedAdmin, setIsListedAdmin] = useState(false);
+  const isAdmin = Boolean(
+    user &&
+      ((user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() && user.emailVerified) ||
+        isListedAdmin)
+  );
 
   // User profile & credit state
   const [userPlan, setUserPlan] = useState<UserProfileRecord['plan']>('free');
@@ -333,6 +354,18 @@ export default function App() {
   const [userFirestoreName, setUserFirestoreName] = useState<string>('');
   const [userUsername, setUserUsername] = useState<string>('');
   const [userFirestorePhoto, setUserFirestorePhoto] = useState<string | null>(null);
+  const [userBanInfo, setUserBanInfo] = useState<{
+    isBanned: boolean;
+    banReason: string;
+    banUntil: string;
+  }>({ isBanned: false, banReason: '', banUntil: '' });
+  const [userAdminNotice, setUserAdminNotice] = useState<string>('');
+  const [dismissedNotice, setDismissedNotice] = useState<string>('');
+  const [userPlanExpiresAt, setUserPlanExpiresAt] = useState<string>('');
+  const [userFeatureFlags, setUserFeatureFlags] =
+    useState<Required<UserFeatureFlags>>(DEFAULT_FEATURE_FLAGS);
+  const isCurrentUserBanned = !isAdmin && isUserBanActive(userBanInfo);
+  const effectiveFlags = isAdmin ? DEFAULT_FEATURE_FLAGS : userFeatureFlags;
 
   // Guest local credits (reset daily)
   const [guestCredits, setGuestCredits] = useState<{ used: number; date: string }>(() => {
@@ -346,12 +379,16 @@ export default function App() {
   // Global admin settings
   const [globalSettings, setGlobalSettings] = useState<GlobalRobotSettings>(DEFAULT_GLOBAL_SETTINGS);
 
-  // Redirect non-admins away from restricted tabs (ESP32, Diagnostics, Admin)
+  // Redirect non-admins away from restricted tabs (ESP32, Diagnostics, Admin) or disabled feature-flag tabs
   useEffect(() => {
-    if (!isAdmin && (activeTab === 'hardware' || activeTab === 'diagnostics' || activeTab === 'admin')) {
+    if (
+      (!isAdmin && (activeTab === 'hardware' || activeTab === 'diagnostics' || activeTab === 'admin')) ||
+      (activeTab === 'guard' && !effectiveFlags.guardCamera) ||
+      (activeTab === 'code' && !effectiveFlags.codeEditor)
+    ) {
       setActiveTab('face');
     }
-  }, [activeTab, isAdmin]);
+  }, [activeTab, isAdmin, effectiveFlags.guardCamera, effectiveFlags.codeEditor]);
 
   // App state (local-first with IndexedDB + optional Firestore sync)
   const [customization, setCustomization] = useState<RobotCustomization>(() =>
@@ -954,6 +991,7 @@ export default function App() {
       setUser(fbUser);
       setAuthReady(true);
       if (!fbUser) {
+        setIsListedAdmin(false);
         setUserPlan('free');
         setUserDailyLimitOverride(null);
         setUserDailyUsed(0);
@@ -962,7 +1000,25 @@ export default function App() {
         setUserFirestoreName('');
         setUserUsername('');
         setUserFirestorePhoto(null);
+        setUserBanInfo({ isBanned: false, banReason: '', banUntil: '' });
+        setUserAdminNotice('');
+        setUserPlanExpiresAt('');
+        setUserFeatureFlags(DEFAULT_FEATURE_FLAGS);
         return;
+      }
+
+      // Refresh auth token & check /admins/{uid} allowlist so admin role never drops after linking username/password
+      try {
+        await fbUser.reload();
+        if (auth.currentUser) setUser(auth.currentUser);
+      } catch {
+        // non-fatal offline reload
+      }
+      try {
+        const adminDoc = await getDoc(doc(db, 'admins', fbUser.uid));
+        setIsListedAdmin(adminDoc.exists());
+      } catch {
+        setIsListedAdmin(false);
       }
 
       try {
@@ -980,10 +1036,12 @@ export default function App() {
             robotName: customization.robotName.slice(0, 40),
             voice: customization.voice,
             accessory: customization.accessory,
+            accessories: normalizeAccessories(customization.accessory, customization.accessories),
             userSystemPrompt: '',
             dailyCreditsUsed: 0,
             bonusCredits: 0,
             lastCreditDate: nowDate,
+            isBanned: false,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -994,6 +1052,10 @@ export default function App() {
           setUserLastCreditDate(nowDate);
           setUserFirestoreName(fbUser.displayName || 'مستخدم');
           setUserFirestorePhoto(initialPhoto || null);
+          setUserBanInfo({ isBanned: false, banReason: '', banUntil: '' });
+          setUserAdminNotice('');
+          setUserPlanExpiresAt('');
+          setUserFeatureFlags(DEFAULT_FEATURE_FLAGS);
         } else {
           const data = snap.data() as Partial<UserProfileRecord>;
           setUserPlan(data.plan || 'free');
@@ -1006,10 +1068,20 @@ export default function App() {
           setUserFirestoreName(data.displayName || fbUser.displayName || 'مستخدم');
           setUserUsername(typeof data.username === 'string' ? data.username : '');
           setUserFirestorePhoto(data.photoURL || fbUser.photoURL || null);
+          setUserBanInfo({
+            isBanned: Boolean(data.isBanned),
+            banReason: typeof data.banReason === 'string' ? data.banReason : '',
+            banUntil: typeof data.banUntil === 'string' ? data.banUntil : '',
+          });
+          setUserAdminNotice(typeof data.adminNotice === 'string' ? data.adminNotice : '');
+          setUserPlanExpiresAt(typeof data.planExpiresAt === 'string' ? data.planExpiresAt : '');
+          setUserFeatureFlags(resolveUserFeatureFlags(data.featureFlags));
+          const hydratedAccs = normalizeAccessories(data.accessory || customization.accessory, data.accessories);
           setCustomization((prev) => ({
             ...prev,
             voice: data.voice || prev.voice,
-            accessory: data.accessory || prev.accessory,
+            accessory: data.accessory || primaryAccessoryFromList(hydratedAccs) || prev.accessory,
+            accessories: Array.isArray(data.accessories) ? hydratedAccs : prev.accessories,
             robotName: data.robotName || prev.robotName,
             userSystemPrompt:
               typeof data.userSystemPrompt === 'string'
@@ -1469,12 +1541,15 @@ export default function App() {
           user &&
           (patch.voice !== undefined ||
             patch.accessory !== undefined ||
+            patch.accessories !== undefined ||
             patch.robotName !== undefined ||
             patch.userSystemPrompt !== undefined)
         ) {
+          const normalized = normalizeAccessories(next.accessory, next.accessories);
           void updateDoc(doc(db, 'users', user.uid), {
             voice: next.voice,
-            accessory: next.accessory,
+            accessory: primaryAccessoryFromList(normalized),
+            accessories: normalized,
             robotName: next.robotName.slice(0, 40),
             userSystemPrompt: (next.userSystemPrompt || '').slice(0, 2000),
             updatedAt: serverTimestamp(),
@@ -1593,6 +1668,14 @@ export default function App() {
       setChatError(null);
       if (!user) {
         pushGuestLoginMessage(prompt);
+        return;
+      }
+      if (isCurrentUserBanned) {
+        setChatError(`حسابك موقوف مؤقتاً: ${userBanInfo.banReason || 'راجع إدارة النظام.'}`);
+        return;
+      }
+      if (!effectiveFlags.imageGen) {
+        setChatError('ميزة توليد وتعديل الصور متوقفة حالياً لهذا الحساب من قبل الإدارة.');
         return;
       }
       const allowed = await consumeCredit();
@@ -1749,6 +1832,10 @@ export default function App() {
         pushGuestLoginMessage(text);
         return;
       }
+      if (isCurrentUserBanned) {
+        setChatError(`حسابك موقوف: ${userBanInfo.banReason || 'راجع إدارة النظام.'}`);
+        return;
+      }
       const now = Date.now();
       const hasAttachments = Array.isArray(attachments) && attachments.length > 0;
 
@@ -1879,7 +1966,7 @@ export default function App() {
               robotName: effectiveRobotName,
               message: text,
               history: messages.slice(-12).map((m) => ({ role: m.role, text: m.text })),
-              enableSearch: customization.enableSearchGrounding,
+              enableSearch: customization.enableSearchGrounding && effectiveFlags.webSearch,
               userName: effectiveDisplayName !== 'مستخدم' ? effectiveDisplayName : undefined,
               memorySummary: effectiveMemorySummary,
               deviceContext,
@@ -1920,7 +2007,7 @@ export default function App() {
                   robotName: effectiveRobotName,
                   message: text,
                   history: messages.slice(-10).map((m) => ({ role: m.role, text: m.text })),
-                  enableSearch: customization.enableSearchGrounding,
+                  enableSearch: customization.enableSearchGrounding && effectiveFlags.webSearch,
                   userName: effectiveDisplayName !== 'مستخدم' ? effectiveDisplayName : undefined,
                   memorySummary: effectiveMemorySummary,
                   deviceContext,
@@ -2320,11 +2407,19 @@ export default function App() {
       setTimeout(() => setMoodOverride(null), 2600);
       return;
     }
+    if (isCurrentUserBanned) {
+      reportError(`حسابك موقوف: ${userBanInfo.banReason || 'راجع إدارة النظام.'}`);
+      return;
+    }
+    if (!effectiveFlags.liveVoice) {
+      reportError('ميزة المحادثة الصوتية الحية متوقفة لهذا الحساب من قبل الإدارة.');
+      return;
+    }
     setGuestLiveNotice(false);
     const allowed = await consumeCredit();
     if (!allowed) return;
     await live.startSession();
-  }, [consumeCredit, live, user]);
+  }, [consumeCredit, effectiveFlags.liveVoice, isCurrentUserBanned, live, reportError, user, userBanInfo.banReason]);
 
   // Compute live face mood
   const currentMood: RobotMood = useMemo(() => {
@@ -2342,6 +2437,7 @@ export default function App() {
     theme: customization.theme,
     customFaceColor: customization.customFaceColor,
     accessory: customization.accessory,
+    accessories: customization.accessories,
     audioLevelRef: live.audioLevelRef,
     spectrumRef: live.spectrumRef,
     isLiveActive: live.isActive || live.isConnecting,
@@ -2517,14 +2613,21 @@ export default function App() {
           }
           break;
         }
-        case 'set_accessory':
-          if (
-            act.value &&
-            ['none', 'glasses', 'headset', 'halo', 'helmet', 'bowtie'].includes(String(act.value))
-          ) {
-            void handleChangeCustomization({ accessory: act.value as RobotAccessory });
+        case 'set_accessory': {
+          const val = String(act.value || '').trim();
+          if (val === 'all') {
+            const all = wearAllAccessories();
+            void handleChangeCustomization({ accessories: all, accessory: primaryAccessoryFromList(all) });
+          } else if (val === 'none') {
+            void handleChangeCustomization({ accessories: clearAllAccessories(), accessory: 'none' });
+          } else if (['glasses', 'headset', 'halo', 'helmet', 'bowtie'].includes(val)) {
+            void handleChangeCustomization({
+              accessory: val as RobotAccessory,
+              accessories: [val as Exclude<RobotAccessory, 'none'>],
+            });
           }
           break;
+        }
         case 'set_voice':
           if (
             act.value &&
@@ -2696,8 +2799,8 @@ export default function App() {
   const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Smile }> = [
     { id: 'face', label: 'الوجه', icon: Smile },
     { id: 'chat', label: 'الدردشة', icon: MessageSquare },
-    ...(siteOverrides.showCameraTab ? [{ id: 'guard' as ActiveTab, label: 'الكاميرا', icon: Camera }] : []),
-    ...(siteOverrides.showCodeTab ? [{ id: 'code' as ActiveTab, label: 'الأكواد', icon: Code2 }] : []),
+    ...(siteOverrides.showCameraTab && effectiveFlags.guardCamera ? [{ id: 'guard' as ActiveTab, label: 'الكاميرا', icon: Camera }] : []),
+    ...(siteOverrides.showCodeTab && effectiveFlags.codeEditor ? [{ id: 'code' as ActiveTab, label: 'الأكواد', icon: Code2 }] : []),
     ...(isAdmin ? [{ id: 'hardware' as ActiveTab, label: 'ESP32', icon: Cpu }] : []),
     { id: 'customize', label: 'الإعدادات', icon: Sliders },
     ...(isAdmin ? [{ id: 'diagnostics' as ActiveTab, label: 'التشخيص', icon: Activity }] : []),
@@ -2933,6 +3036,49 @@ export default function App() {
           </div>
         )}
 
+        {!isFullscreen && !isCurrentUserBanned && userAdminNotice && dismissedNotice !== userAdminNotice && (
+          <div className="bg-amber-500/15 border-b border-amber-400/30 px-4 py-2.5 flex items-center justify-center gap-2.5 text-xs text-amber-100">
+            <Bell className="w-4 h-4 text-amber-300 shrink-0" />
+            <span className="font-semibold">{userAdminNotice}</span>
+            <button
+              type="button"
+              onClick={() => setDismissedNotice(userAdminNotice)}
+              className="p-1 rounded-lg hover:bg-white/10 text-amber-200"
+              aria-label="إخفاء التنبيه"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {isCurrentUserBanned && (
+          <div className="fixed inset-0 z-[150] bg-slate-950/92 backdrop-blur-xl flex items-center justify-center p-5">
+            <div className="glass-panel rounded-3xl max-w-md w-full p-7 text-center space-y-4 border border-red-400/35">
+              <div className="w-14 h-14 rounded-2xl bg-red-500/20 border border-red-400/35 flex items-center justify-center mx-auto">
+                <Ban className="w-7 h-7 text-red-300" />
+              </div>
+              <h2 className="text-xl font-extrabold text-slate-100">تم تجميد هذا الحساب مؤقتاً</h2>
+              <p className="text-sm text-red-200 leading-relaxed">
+                {userBanInfo.banReason || 'تم إيقاف صلاحية استخدام الذكاء الاصطناعي لهذا الحساب من قبل الإدارة.'}
+              </p>
+              {userBanInfo.banUntil ? (
+                <p className="text-xs text-slate-300">
+                  موعد رفع الحظر التلقائي: <strong className="text-amber-200">{formatDateAr(userBanInfo.banUntil)}</strong>
+                </p>
+              ) : (
+                <p className="text-xs text-slate-400">الحظر مستمر حتى يتم رفعه من الإدارة.</p>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleSignOut()}
+                className="w-full rounded-2xl bg-red-500/25 border border-red-400/40 text-red-100 font-bold py-3 text-sm hover:bg-red-500/35 transition-colors"
+              >
+                تسجيل الخروج
+              </button>
+            </div>
+          </div>
+        )}
+
         <main
           id="main-content"
           className={`flex-1 w-full mx-auto ${
@@ -2990,6 +3136,7 @@ export default function App() {
                   mood={currentMood}
                   gesture={faceGesture}
                   accessory={customization.accessory}
+                  accessories={customization.accessories}
                   theme={customization.theme}
                   customColor={customization.customFaceColor}
                   audioLevelRef={live.audioLevelRef}
@@ -3299,6 +3446,7 @@ export default function App() {
               faceTheme={customization.theme}
               customFaceColor={customization.customFaceColor}
               accessory={customization.accessory}
+              accessories={customization.accessories}
               autoSpeakEnabled={autoSpeakEnabled}
               onToggleAutoSpeak={() => setAutoSpeakEnabled((prev) => !prev)}
               welcomeTitle={siteOverrides.chatWelcomeTitle || undefined}
@@ -3346,7 +3494,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'guard' && (
+          {activeTab === 'guard' && effectiveFlags.guardCamera && (
             <GuardModePanel
               guardLogs={guardLogs}
               referencePhoto={referencePhoto}
@@ -3364,7 +3512,7 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'code' && (
+          {activeTab === 'code' && effectiveFlags.codeEditor && (
             <CodeEditorPanel
               robotName={effectiveRobotName}
               code={editorCode}
@@ -3610,6 +3758,20 @@ export default function App() {
         customization={customization}
         onSaveProfile={handleSaveUserProfile}
         onUsernameUpdated={(uname) => setUserUsername(uname)}
+        onAuthRefreshed={async () => {
+          if (auth.currentUser) {
+            await auth.currentUser.reload().catch(() => undefined);
+            await auth.currentUser.getIdToken(true).catch(() => undefined);
+            setUser(auth.currentUser);
+            try {
+              const adminDoc = await getDoc(doc(db, 'admins', auth.currentUser.uid));
+              setIsListedAdmin(adminDoc.exists());
+            } catch {
+              // ignore
+            }
+          }
+        }}
+        planExpiresAt={userPlanExpiresAt}
         onOpenFullCustomization={() => {
           setUserSettingsOpen(false);
           setActiveTab('customize');
@@ -3684,6 +3846,7 @@ export default function App() {
         gesture={faceGesture}
         positionCmd={floatingPosCmd}
         accessory={customization.accessory}
+        accessories={customization.accessories}
         theme={customization.theme}
         customColor={customization.customFaceColor}
         audioLevelRef={live.audioLevelRef}

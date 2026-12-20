@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { FaceTheme, RobotAccessory, RobotGesture, RobotMood } from '../types';
 import { FACE_THEMES } from '../lib/persona';
+import { normalizeAccessories } from '../lib/accessories';
 
 interface SaadounFaceProps {
   robotName?: string;
   mood: RobotMood;
   gesture?: RobotGesture | null;
   accessory: RobotAccessory;
+  accessories?: RobotAccessory[];
   theme: FaceTheme;
   customColor?: string | null;
   audioLevelRef: React.MutableRefObject<number>;
@@ -33,6 +35,7 @@ export const SaadounFace: React.FC<SaadounFaceProps> = ({
   mood,
   gesture = null,
   accessory,
+  accessories,
   theme,
   customColor = null,
   audioLevelRef,
@@ -45,6 +48,12 @@ export const SaadounFace: React.FC<SaadounFaceProps> = ({
   animationSpeed = 1,
   motionIntensity = 1,
 }) => {
+  const activeAccessories = new Set(normalizeAccessories(accessory, accessories));
+  const hasHalo = activeAccessories.has('halo');
+  const hasHelmet = activeAccessories.has('helmet');
+  const hasHeadset = activeAccessories.has('headset');
+  const hasGlasses = activeAccessories.has('glasses');
+  const hasBowtie = activeAccessories.has('bowtie');
   const themeConfig = FACE_THEMES.find((t) => t.id === theme) || FACE_THEMES[0];
   const validCustomHex = customColor && /^#[0-9a-fA-F]{6}$/.test(customColor) ? customColor : null;
   const basePrimary = validCustomHex || themeConfig.primary;
@@ -313,17 +322,7 @@ export const SaadounFace: React.FC<SaadounFaceProps> = ({
             opacity="0.14"
           />
 
-          {accessory === 'halo' && (
-            <ellipse cx="210" cy="32" rx="86" ry="14" fill="none" stroke={primaryColor} strokeWidth="6" filter="url(#softGlow)" opacity="0.9" />
-          )}
-          {accessory === 'helmet' && (
-            <g>
-              <path d="M72 95 C80 28, 340 28, 348 95 Z" fill="#F59E0B" stroke="#FDE68A" strokeWidth="2.5" opacity="0.92" />
-              <rect x="195" y="34" width="30" height="44" rx="10" fill="#FDE68A" opacity="0.5" />
-              <rect x="52" y="88" width="316" height="16" rx="8" fill="#D97706" />
-            </g>
-          )}
-          {accessory === 'headset' && (
+          {hasHeadset && (
             <g>
               <path d="M42 162 C42 42, 378 42, 378 162" fill="none" stroke="rgba(226,232,240,0.45)" strokeWidth="14" strokeLinecap="round" />
               <rect x="24" y="132" width="32" height="86" rx="16" fill="#1E293B" stroke="rgba(255,255,255,0.22)" strokeWidth="2" />
@@ -333,6 +332,26 @@ export const SaadounFace: React.FC<SaadounFaceProps> = ({
               <path d="M376 196 Q356 254 274 254" fill="none" stroke="rgba(226,232,240,0.55)" strokeWidth="5" strokeLinecap="round" />
               <circle cx="268" cy="254" r="7" fill={primaryColor} />
             </g>
+          )}
+          {hasHelmet && (
+            <g>
+              <path d="M72 95 C80 28, 340 28, 348 95 Z" fill="#F59E0B" stroke="#FDE68A" strokeWidth="2.5" opacity="0.92" />
+              <rect x="195" y="34" width="30" height="44" rx="10" fill="#FDE68A" opacity="0.5" />
+              <rect x="52" y="88" width="316" height="16" rx="8" fill="#D97706" />
+            </g>
+          )}
+          {hasHalo && (
+            <ellipse
+              cx="210"
+              cy={hasHelmet ? 18 : 32}
+              rx="86"
+              ry="14"
+              fill="none"
+              stroke={primaryColor}
+              strokeWidth="6"
+              filter="url(#softGlow)"
+              opacity="0.92"
+            />
           )}
 
           <rect x="48" y="64" width="324" height="224" rx="84" fill="url(#visorGlass)" stroke="url(#visorRim)" strokeWidth="2.5" />
@@ -389,7 +408,7 @@ export const SaadounFace: React.FC<SaadounFaceProps> = ({
             )}
           </g>
 
-          {accessory === 'glasses' && (
+          {hasGlasses && (
             <g opacity="0.9">
               <rect x="92" y="118" width="98" height="72" rx="22" fill="rgba(125,211,252,0.06)" stroke="rgba(226,232,240,0.75)" strokeWidth="5" />
               <rect x="230" y="118" width="98" height="72" rx="22" fill="rgba(125,211,252,0.06)" stroke="rgba(226,232,240,0.75)" strokeWidth="5" />
@@ -418,7 +437,7 @@ export const SaadounFace: React.FC<SaadounFaceProps> = ({
             ))}
           </g>
 
-          {accessory === 'bowtie' && (
+          {hasBowtie && (
             <g transform="translate(210, 298)">
               <polygon points="0,0 -44,-20 -44,20" fill={primaryColor} opacity="0.9" />
               <polygon points="0,0 44,-20 44,20" fill={primaryColor} opacity="0.9" />

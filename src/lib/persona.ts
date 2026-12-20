@@ -83,7 +83,7 @@ export function buildSaadounSystemPrompt(options?: {
 - set_theme_mode (value: "dark" أو "light")
 - set_face_theme (value: "ice" | "emerald" | "amber" | "violet")
 - set_custom_face_color (value: أي لون hex مثل "#F87171" أو "#F472B6" أو "#22D3EE")
-- set_accessory (value: "none" | "glasses" | "headset" | "halo" | "helmet" | "bowtie")
+- set_accessory (value: "none" | "glasses" | "headset" | "halo" | "helmet" | "bowtie" | "all")
 - set_voice (value: "Puck" | "Kore" | "Charon" | "Zephyr" | "Fenrir")
 - set_stt_provider (value: "gemini-live" | "webspeech" | "google-stt")
 - set_tts_provider (value: "google-tts" | "local-speech")

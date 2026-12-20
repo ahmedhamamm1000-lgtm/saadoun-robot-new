@@ -12,11 +12,11 @@ import {
   Trash2,
   X,
   RefreshCw,
-  RotateCcw,
   Eye,
   Check,
   Ban,
   Wand2,
+  History,
 } from 'lucide-react';
 import {
   GlobalRobotSettings,
@@ -28,6 +28,9 @@ import {
 import { VOICE_OPTIONS } from '../lib/persona';
 import { parseSiteOverrides, serializeSiteOverrides } from '../lib/siteConfig';
 import { AdminAIVoiceEditor } from './AdminAIVoiceEditor';
+import { AdminUsersSection } from './admin/AdminUsersSection';
+import { AdminAuditLogSection } from './admin/AdminAuditLogSection';
+import { writeAuditLog } from './admin/auditLog';
 import {
   collection,
   doc,
@@ -52,25 +55,7 @@ interface AdminPanelProps {
   onSaveGlobalSettings?: (next: GlobalRobotSettings) => Promise<void>;
 }
 
-type AdminSection = 'ai' | 'general' | 'plans' | 'users' | 'requests';
-
-function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
-}
-
-function getEffectiveRemaining(u: UserProfileRecord, defaultDailyCredits: number): {
-  limit: number;
-  used: number;
-  bonus: number;
-  remaining: number;
-} {
-  const limitVal =
-    typeof u.dailyCreditsLimit === 'number' ? u.dailyCreditsLimit : defaultDailyCredits;
-  const usedVal = u.lastCreditDate === todayIso() ? Number(u.dailyCreditsUsed || 0) : 0;
-  const bonusVal = Number(u.bonusCredits || 0);
-  const remaining = Math.max(0, limitVal - usedVal) + Math.max(0, bonusVal);
-  return { limit: limitVal, used: usedVal, bonus: bonusVal, remaining };
-}
+type AdminSection = 'ai' | 'general' | 'plans' | 'users' | 'requests' | 'audit';
 
 function formatCreatedAt(val: unknown): string {
   if (!val) return '';
@@ -97,9 +82,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const [users, setUsers] = useState<UserProfileRecord[]>([]);
   const [loadingUsers, setLoadingUsers] = useState(false);
-  const [updatingUid, setUpdatingUid] = useState<string | null>(null);
-  const [limitDrafts, setLimitDrafts] = useState<Record<string, string>>({});
-  const [bonusDrafts, setBonusDrafts] = useState<Record<string, string>>({});
 
   const [requests, setRequests] = useState<RechargeRequestRecord[]>([]);
   const [loadingRequests, setLoadingRequests] = useState(false);
@@ -115,19 +97,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!isAdmin) return;
     setLoadingUsers(true);
     try {
-      const q = query(collection(db, 'users'), limit(100));
+      const q = query(collection(db, 'users'), limit(150));
       const snap = await getDocs(q);
       const rows: UserProfileRecord[] = [];
-      const limits: Record<string, string> = {};
       snap.forEach((d) => {
-        const u = d.data() as UserProfileRecord;
-        rows.push(u);
-        if (typeof u.dailyCreditsLimit === 'number') {
-          limits[u.uid] = String(u.dailyCreditsLimit);
-        }
+        rows.push(d.data() as UserProfileRecord);
       });
       setUsers(rows);
-      setLimitDrafts(limits);
     } catch (err) {
       setSaveError(err instanceof Error ? `تعذر تحميل المستخدمين: ${err.message}` : 'تعذر تحميل قائمة المستخدمين.');
     } finally {
@@ -139,7 +115,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     if (!isAdmin) return;
     setLoadingRequests(true);
     try {
-      const q = query(collection(db, 'rechargeRequests'), orderBy('createdAt', 'desc'), limit(60));
+      const q = query(collection(db, 'rechargeRequests'), orderBy('createdAt', 'desc'), limit(80));
       const snap = await getDocs(q);
       const rows: RechargeRequestRecord[] = [];
       snap.forEach((d) => {
@@ -231,43 +207,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     [onSaveGlobalSettings, onSettingsSaved]
   );
 
-  const handleUpdateUser = async (
-    uid: string,
-    patch: Partial<Pick<UserProfileRecord, 'plan' | 'dailyCreditsLimit' | 'dailyCreditsUsed' | 'bonusCredits' | 'lastCreditDate'>>
-  ) => {
-    if (!isAdmin) return;
-    setUpdatingUid(uid);
-    try {
-      await updateDoc(doc(db, 'users', uid), {
-        ...patch,
-        updatedAt: serverTimestamp(),
-      });
-      setUsers((prev) => prev.map((u) => (u.uid === uid ? { ...u, ...patch } : u)));
-    } catch (err) {
-      setSaveError(err instanceof Error ? `تعذر تحديث بيانات المستخدم: ${err.message}` : 'تعذر تحديث بيانات المستخدم.');
-    } finally {
-      setUpdatingUid(null);
-    }
-  };
-
-  const handleAddBonus = async (u: UserProfileRecord, amount: number) => {
-    if (!amount || amount <= 0) return;
-    const nextBonus = Math.min(1000000, Math.round(Number(u.bonusCredits || 0) + amount));
-    await handleUpdateUser(u.uid, { bonusCredits: nextBonus });
-    setBonusDrafts((prev) => ({ ...prev, [u.uid]: '' }));
-  };
-
-  const handleSaveCustomLimit = async (u: UserProfileRecord) => {
-    const raw = limitDrafts[u.uid];
-    if (raw === undefined || raw.trim() === '') return;
-    const parsed = Math.max(0, Math.min(100000, Math.round(Number(raw) || 0)));
-    await handleUpdateUser(u.uid, { dailyCreditsLimit: parsed });
-  };
-
-  const handleResetTodayUsage = async (u: UserProfileRecord) => {
-    await handleUpdateUser(u.uid, { dailyCreditsUsed: 0, lastCreditDate: todayIso() });
-  };
-
   const handleApproveRequest = async (req: RechargeRequestRecord) => {
     if (!isAdmin || req.status !== 'pending') return;
     setReviewingId(req.id);
@@ -323,6 +262,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setRequests((prev) =>
         prev.map((r) => (r.id === req.id ? { ...r, status: 'approved', adminNote: noteText } : r))
       );
+      await writeAuditLog({
+        action: 'recharge_approved',
+        targetUid: req.ownerId,
+        targetName: req.userDisplayName,
+        summary: `قبول طلب شحن (${req.planName}) بقيمة ${req.amountEgp} ج.م وإضافة +${req.creditsToAdd} نقطة.`,
+        oldValue: 'pending',
+        newValue: 'approved',
+      });
     } catch (err) {
       setSaveError(err instanceof Error ? `تعذر قبول الطلب: ${err.message}` : 'تعذر قبول طلب الشحن.');
     } finally {
@@ -343,6 +290,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setRequests((prev) =>
         prev.map((r) => (r.id === req.id ? { ...r, status: 'rejected', adminNote: noteText } : r))
       );
+      await writeAuditLog({
+        action: 'recharge_rejected',
+        targetUid: req.ownerId,
+        targetName: req.userDisplayName,
+        summary: `رفض طلب شحن (${req.planName}) بقيمة ${req.amountEgp} ج.م.`,
+        oldValue: 'pending',
+        newValue: 'rejected',
+      });
     } catch (err) {
       setSaveError(err instanceof Error ? `تعذر رفض الطلب: ${err.message}` : 'تعذر رفض طلب الشحن.');
     } finally {
@@ -407,15 +362,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const tabs: Array<{ id: AdminSection; label: string; icon: typeof Sparkles; badge?: number }> = [
     { id: 'ai', label: 'المساعد الصوتي للتعديلات', icon: Wand2 },
+    { id: 'users', label: 'إدارة المستخدمين', icon: Users, badge: users.length || undefined },
+    { id: 'requests', label: 'طلبات الشحن', icon: Receipt, badge: pendingCount || undefined },
     { id: 'general', label: 'البرومبت والإعدادات', icon: Sparkles },
     { id: 'plans', label: 'الخطط وفودافون كاش', icon: CreditCard },
-    { id: 'users', label: 'المستخدمون والأرصدة', icon: Users, badge: users.length || undefined },
-    { id: 'requests', label: 'طلبات الشحن', icon: Receipt, badge: pendingCount || undefined },
+    { id: 'audit', label: 'سجل المراقبة', icon: History },
   ];
 
   return (
     <div className="space-y-4">
-      {/* Prominent Admin-Only AI Voice Launcher */}
       <div className="glass-panel rounded-3xl p-4 sm:p-5 border border-sky-400/25 bg-gradient-to-l from-sky-500/15 via-slate-900/40 to-emerald-500/10 flex flex-wrap items-center justify-between gap-3">
         <div className="space-y-1 min-w-0">
           <div className="flex items-center gap-2 text-sm sm:text-base font-extrabold text-slate-100">
@@ -423,7 +378,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <span>الذكاء الاصطناعي الصوتي لإدارة الموقع (للمدير فقط)</span>
           </div>
           <p className="text-xs text-slate-300 leading-relaxed">
-            اشرح التعديل أو الخطأ بالصوت أو الكتابة، وتابع شاشة التفكير والفحص وما تم إنجازه أو ما يتطلب تعديل كود مصدري.
+            اشرح التعديل أو الخطأ بالصوت أو الكتابة، وتابع شاشة التفكير والفحص والأكواد من مكان واحد.
           </p>
         </div>
         <button
@@ -492,7 +447,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {/* SECTION 0: Admin-Only AI Voice Site Editor */}
       {section === 'ai' && (
         <AdminAIVoiceEditor
           isAdmin={isAdmin}
@@ -501,13 +455,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         />
       )}
 
-      {/* SECTION 1: Global Prompt & System Settings */}
+      {section === 'users' && (
+        <AdminUsersSection
+          users={users}
+          requests={requests}
+          loading={loadingUsers}
+          defaultDailyCredits={globalSettings.defaultDailyCredits}
+          onRefresh={() => void loadUsers()}
+          onUsersChange={setUsers}
+          onError={(msg) => setSaveError(msg)}
+        />
+      )}
+
+      {section === 'audit' && <AdminAuditLogSection />}
+
       {section === 'general' && (
         <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-5 max-w-4xl">
           <div>
             <h2 className="text-base font-bold text-slate-100">تخصيص الذكاء الاصطناعي العام وإعدادات النظام</h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              البرومبت العام يُطبّق تلقائياً على جميع المستخدمين (مثال: جعل الذكاء الاصطناعي متخصصاً في الإلكترونيات للجميع).
+              البرومبت العام يُطبّق تلقائياً على جميع المستخدمين.
             </p>
           </div>
 
@@ -520,14 +487,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           <div>
             <label className="block text-xs font-bold text-sky-200 mb-2">
-              اسم الروبوت والتطبيق الرسمي (يُحدّث الهيدر وزر التحدث وذاكرة الذكاء الاصطناعي للجميع)
+              اسم الروبوت والتطبيق الرسمي
             </label>
             <input
               type="text"
               maxLength={40}
               value={draft.appName ?? 'سعدون'}
               onChange={(e) => setDraft({ ...draft, appName: e.target.value })}
-              placeholder="مثال: سعدون أو بولت"
               className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl px-4 py-2.5 text-sm text-slate-100 min-h-[44px]"
             />
           </div>
@@ -541,7 +507,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               maxLength={4000}
               value={draft.globalSystemPrompt}
               onChange={(e) => setDraft({ ...draft, globalSystemPrompt: e.target.value })}
-              placeholder="مثال: أنت الآن خبير متخصص في الإلكترونيات والدوائر الكهربائية والمتحكمات ESP32 و Arduino. ركّز إجاباتك على الحلول الهندسية العملية الدقيقة مع القيم والمكونات..."
               className="w-full bg-white/[0.05] border border-white/[0.12] rounded-2xl px-4 py-3 text-sm text-slate-100 placeholder:text-slate-500 leading-relaxed focus:outline-none focus:border-sky-400/50"
             />
             <div className="flex justify-between text-[11px] text-slate-400 mt-1">
@@ -587,7 +552,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               type="text"
               value={draft.announcement}
               onChange={(e) => setDraft({ ...draft, announcement: e.target.value })}
-              placeholder="مثال: أهلاً بكم في التحديث الجديد من سعدون!"
               maxLength={300}
               className="w-full bg-white/[0.05] border border-white/[0.12] rounded-2xl px-4 py-2.5 text-sm text-slate-100 min-h-[44px]"
             />
@@ -610,12 +574,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             className="w-full sm:w-auto flex items-center justify-center gap-2 rounded-2xl bg-sky-400 text-slate-950 font-bold px-8 py-3 text-sm hover:bg-sky-300 transition-colors min-h-[46px] disabled:opacity-50"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : savedNotice ? <CheckCircle2 className="w-4 h-4" /> : <Save className="w-4 h-4" />}
-            <span>{savedNotice ? 'تم حفظ الإعدادات والبرومبت بنجاح' : 'حفظ الإعدادات العامة'}</span>
+            <span>{savedNotice ? 'تم حفظ الإعدادات بنجاح' : 'حفظ الإعدادات العامة'}</span>
           </button>
         </div>
       )}
 
-      {/* SECTION 2: Pricing Plans & Vodafone Cash */}
       {section === 'plans' && (
         <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -640,7 +603,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               dir="ltr"
               value={draft.vodafoneCashNumber}
               onChange={(e) => setDraft({ ...draft, vodafoneCashNumber: e.target.value })}
-              placeholder="01000000000"
               maxLength={32}
               className="w-full bg-white/[0.06] border border-white/[0.12] rounded-xl px-4 py-2.5 text-sm font-mono text-slate-100 min-h-[42px]"
             />
@@ -729,159 +691,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {/* SECTION 3: Users & Credits */}
-      {section === 'users' && (
-        <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-bold text-slate-100">إدارة المستخدمين والأرصدة اليومية</h2>
-              <p className="text-xs text-slate-400 mt-0.5">عدّل الحد اليومي لكل مستخدم، أضف نقاطاً إضافية، أو صفّر استخدام اليوم.</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => void loadUsers()}
-              className="glass-button flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-slate-200 min-h-[38px]"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loadingUsers ? 'animate-spin' : ''}`} />
-              <span>تحديث</span>
-            </button>
-          </div>
-
-          {loadingUsers ? (
-            <div className="flex items-center justify-center py-12 text-xs text-slate-400 gap-2">
-              <Loader2 className="w-4 h-4 animate-spin text-sky-300" />
-              <span>جاري تحميل المستخدمين...</span>
-            </div>
-          ) : users.length === 0 ? (
-            <p className="text-xs text-slate-400 text-center py-12">لا يوجد مستخدمون مسجلون بعد.</p>
-          ) : (
-            <div className="space-y-3">
-              {users.map((u) => {
-                const stats = getEffectiveRemaining(u, globalSettings.defaultDailyCredits);
-                const busy = updatingUid === u.uid;
-                return (
-                  <div key={u.uid} className="glass-surface rounded-2xl p-4 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-10 h-10 rounded-xl overflow-hidden bg-slate-900 shrink-0 flex items-center justify-center text-xs font-bold text-sky-300">
-                          {u.photoURL ? (
-                            <img src={u.photoURL} alt={u.displayName} className="w-full h-full object-cover" />
-                          ) : (
-                            <span>{(u.displayName || 'م').slice(0, 1)}</span>
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-sm font-bold text-slate-100 truncate">
-                            {u.displayName || 'مستخدم'}
-                            {u.username ? <span className="text-xs font-normal text-slate-400 mr-1.5">@{u.username}</span> : null}
-                          </div>
-                          <div className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
-                            المتبقي الآن: <strong className="text-emerald-300">{u.role === 'admin' ? 'غير محدود' : stats.remaining}</strong>
-                            {' · '}الحد اليومي: {stats.limit} · مستخدم اليوم: {stats.used} · إضافي: {stats.bonus}
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <select
-                          value={u.plan || 'free'}
-                          disabled={busy}
-                          onChange={(e) => void handleUpdateUser(u.uid, { plan: e.target.value as UserProfileRecord['plan'] })}
-                          className="bg-white/[0.06] border border-white/[0.12] rounded-xl px-3 py-1.5 text-xs text-slate-100 min-h-[36px]"
-                        >
-                          <option value="free" className="bg-slate-900">مجاني (Free)</option>
-                          <option value="pro" className="bg-slate-900">احترافي (Pro)</option>
-                          <option value="founder" className="bg-slate-900">المؤسس (Founder)</option>
-                        </select>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleResetTodayUsage(u)}
-                          title="تصفير استخدام اليوم"
-                          className="glass-button rounded-xl px-2.5 py-1.5 text-xs text-slate-200 hover:text-sky-200 min-h-[36px] flex items-center gap-1"
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span className="hidden sm:inline">تصفير اليوم</span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2 border-t border-white/[0.06]">
-                      {/* Custom daily limit */}
-                      <div className="flex items-center gap-2">
-                        <span className="text-[11px] text-slate-400 whitespace-nowrap">حد يومي مخصص:</span>
-                        <input
-                          type="number"
-                          min={0}
-                          max={100000}
-                          placeholder={String(globalSettings.defaultDailyCredits)}
-                          value={limitDrafts[u.uid] ?? ''}
-                          onChange={(e) => setLimitDrafts((prev) => ({ ...prev, [u.uid]: e.target.value }))}
-                          className="w-24 bg-white/[0.05] border border-white/[0.1] rounded-xl px-2.5 py-1.5 text-xs text-slate-100 tabular-nums"
-                        />
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleSaveCustomLimit(u)}
-                          className="glass-button rounded-xl px-3 py-1.5 text-xs font-semibold text-sky-200 min-h-[32px]"
-                        >
-                          حفظ الحد
-                        </button>
-                      </div>
-
-                      {/* Add bonus credits */}
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="text-[11px] text-slate-400">إضافة رصيد:</span>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleAddBonus(u, 15)}
-                          className="glass-button rounded-lg px-2.5 py-1 text-[11px] font-bold text-emerald-300"
-                        >
-                          +15
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleAddBonus(u, 50)}
-                          className="glass-button rounded-lg px-2.5 py-1 text-[11px] font-bold text-emerald-300"
-                        >
-                          +50
-                        </button>
-                        <input
-                          type="number"
-                          min={1}
-                          max={100000}
-                          placeholder="عدد"
-                          value={bonusDrafts[u.uid] ?? ''}
-                          onChange={(e) => setBonusDrafts((prev) => ({ ...prev, [u.uid]: e.target.value }))}
-                          className="w-20 bg-white/[0.05] border border-white/[0.1] rounded-lg px-2 py-1 text-xs text-slate-100 tabular-nums"
-                        />
-                        <button
-                          type="button"
-                          disabled={busy || !(Number(bonusDrafts[u.uid]) > 0)}
-                          onClick={() => void handleAddBonus(u, Number(bonusDrafts[u.uid] || 0))}
-                          className="rounded-lg bg-emerald-400/20 border border-emerald-400/35 px-2.5 py-1 text-[11px] font-bold text-emerald-200 disabled:opacity-40"
-                        >
-                          إضافة
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* SECTION 4: Recharge Requests Review */}
       {section === 'requests' && (
         <div className="glass-panel rounded-3xl p-5 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-bold text-slate-100">طلبات شحن الرصيد (فودافون كاش)</h2>
-              <p className="text-xs text-slate-400 mt-0.5">راجع صورة التحويل (السكرين شوت) واقبل التفعيل لإضافة الرصيد وتحديث الباقة فوراً.</p>
+              <p className="text-xs text-slate-400 mt-0.5">راجع صورة التحويل واقبل التفعيل لإضافة الرصيد وتحديث الباقة فوراً.</p>
             </div>
             <button
               type="button"
@@ -907,7 +722,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 const busy = reviewingId === req.id;
                 return (
                   <div key={req.id} className="glass-surface rounded-2xl p-4 flex flex-col md:flex-row gap-4">
-                    {/* Screenshot thumbnail */}
                     <button
                       type="button"
                       onClick={() => setPreviewScreenshot({ url: req.screenshotDataUrl, title: `إيصال ${req.userDisplayName} — ${req.planName}` })}
@@ -924,7 +738,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </span>
                     </button>
 
-                    {/* Request details & actions */}
                     <div className="flex-1 min-w-0 space-y-2.5">
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div>
@@ -1000,7 +813,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         </div>
       )}
 
-      {/* Full-size Screenshot Preview Modal */}
       {previewScreenshot && (
         <div
           className="fixed inset-0 z-[120] bg-slate-950/85 backdrop-blur-md flex items-center justify-center p-4"

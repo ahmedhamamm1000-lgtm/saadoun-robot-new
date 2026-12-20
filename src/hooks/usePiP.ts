@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FaceTheme, RobotAccessory, RobotMood } from '../types';
 import { FACE_THEMES } from '../lib/persona';
+import { normalizeAccessories } from '../lib/accessories';
 
 type DocPiPApi = {
   requestWindow: (options?: { width?: number; height?: number }) => Promise<Window>;
@@ -13,6 +14,7 @@ interface UsePiPOptions {
   theme: FaceTheme;
   customFaceColor?: string | null;
   accessory: RobotAccessory;
+  accessories?: RobotAccessory[];
   audioLevelRef: React.MutableRefObject<number>;
   spectrumRef: React.MutableRefObject<number[]>;
   isLiveActive: boolean;
@@ -37,6 +39,7 @@ function drawFaceFrame(
     color: string;
     secondary: string;
     accessory: RobotAccessory;
+    accessories?: RobotAccessory[];
     level: number;
     bins: number[];
     phase: number;
@@ -81,23 +84,39 @@ function drawFaceFrame(
   ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
   ctx.stroke();
 
-  // Optional halo
-  if (opts.accessory === 'halo') {
-    ctx.strokeStyle = opts.color;
-    ctx.lineWidth = 4;
+  const activeAcc = new Set(normalizeAccessories(opts.accessory, opts.accessories));
+
+  // Optional headset (drawn behind visor rim)
+  if (activeAcc.has('headset')) {
+    ctx.strokeStyle = 'rgba(226,232,240,0.48)';
+    ctx.lineWidth = 9;
     ctx.beginPath();
-    ctx.ellipse(0, -vh / 2 - 14, 58, 9, 0, 0, Math.PI * 2);
+    ctx.arc(0, -10, 122, Math.PI, Math.PI * 2);
     ctx.stroke();
+    ctx.fillStyle = '#1E293B';
+    ctx.beginPath();
+    ctx.roundRect(-136, -30, 22, 62, 11);
+    ctx.roundRect(114, -30, 22, 62, 11);
+    ctx.fill();
   }
 
   // Optional helmet
-  if (opts.accessory === 'helmet') {
+  if (activeAcc.has('helmet')) {
     ctx.fillStyle = '#F59E0B';
     ctx.beginPath();
     ctx.ellipse(0, -vh / 2 + 12, 102, 42, 0, Math.PI, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#D97706';
     ctx.fillRect(-108, -vh / 2 + 8, 216, 12);
+  }
+
+  // Optional halo (raised slightly when helmet is also worn)
+  if (activeAcc.has('halo')) {
+    ctx.strokeStyle = opts.color;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.ellipse(0, activeAcc.has('helmet') ? -vh / 2 - 36 : -vh / 2 - 14, 58, 9, 0, 0, Math.PI * 2);
+    ctx.stroke();
   }
 
   // Eyes
@@ -166,7 +185,7 @@ function drawFaceFrame(
   }
 
   // Optional glasses
-  if (opts.accessory === 'glasses') {
+  if (activeAcc.has('glasses')) {
     ctx.shadowBlur = 0;
     ctx.strokeStyle = 'rgba(226,232,240,0.82)';
     ctx.lineWidth = 3.5;
@@ -215,7 +234,7 @@ function drawFaceFrame(
   }
 
   // Optional bowtie
-  if (opts.accessory === 'bowtie') {
+  if (activeAcc.has('bowtie')) {
     ctx.shadowBlur = 0;
     ctx.fillStyle = opts.color;
     ctx.beginPath();
@@ -368,6 +387,7 @@ export function usePiP(options: UsePiPOptions) {
             color,
             secondary: themeCfg.secondary,
             accessory: cur.accessory,
+            accessories: cur.accessories,
             level: cur.audioLevelRef.current,
             bins: cur.spectrumRef.current,
             phase,

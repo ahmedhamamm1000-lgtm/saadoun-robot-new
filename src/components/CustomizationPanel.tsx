@@ -11,6 +11,15 @@ import {
   VoiceInteractionMode,
 } from '../types';
 import { DEFAULT_ACCESSORIES, FACE_THEMES, PERMANENT_DEVELOPER_NAME, VOICE_OPTIONS } from '../lib/persona';
+import {
+  clearAllAccessories,
+  formatAccessoriesArabic,
+  normalizeAccessories,
+  primaryAccessoryFromList,
+  toggleAccessory,
+  wearAllAccessories,
+  WEARABLE_ACCESSORIES,
+} from '../lib/accessories';
 import { exportMemoriesJson } from '../lib/indexedDb';
 import { ConfirmDialog } from './ConfirmDialog';
 
@@ -288,26 +297,83 @@ export const CustomizationPanel: React.FC<CustomizationPanelProps> = ({
         </div>
 
         {/* Accessories & Theme color */}
-        <div>
-          <h3 className="text-xs font-semibold text-slate-300 mb-2">إكسسوارات الوجه</h3>
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
-            {DEFAULT_ACCESSORIES.map((acc) => {
-              const active = customization.accessory === acc.id;
-              return (
-                <button
-                  key={acc.id}
-                  type="button"
-                  onClick={() => onChangeCustomization({ accessory: acc.id as RobotAccessory })}
-                  className={`rounded-2xl px-3 py-2 text-xs font-semibold transition-colors min-h-[40px] ${
-                    active ? 'bg-sky-400/20 border border-sky-400/35 text-sky-100' : 'glass-button text-slate-300'
-                  }`}
-                >
-                  {acc.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        {(() => {
+          const activeList = normalizeAccessories(customization.accessory, customization.accessories);
+          const allWorn = activeList.length === WEARABLE_ACCESSORIES.length;
+          return (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-slate-200">إكسسوارات الوجه (تقدر تلبس أكتر من واحد أو الكل معاً!)</h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">المفعّل الآن: {formatAccessoriesArabic(customization.accessory, activeList)}</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = wearAllAccessories();
+                      onChangeCustomization({
+                        accessories: next,
+                        accessory: primaryAccessoryFromList(next),
+                      });
+                    }}
+                    className={`rounded-xl px-3 py-1.5 text-[11px] font-bold transition-colors min-h-[34px] ${
+                      allWorn
+                        ? 'bg-emerald-400 text-slate-950'
+                        : 'bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 hover:bg-emerald-500/25'
+                    }`}
+                  >
+                    لبس الكل معاً
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = clearAllAccessories();
+                      onChangeCustomization({
+                        accessories: next,
+                        accessory: 'none',
+                      });
+                    }}
+                    className="glass-button rounded-xl px-3 py-1.5 text-[11px] font-semibold text-slate-300 hover:text-white min-h-[34px]"
+                  >
+                    خلع الكل
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {DEFAULT_ACCESSORIES.map((acc) => {
+                  const isNone = acc.id === 'none';
+                  const active = isNone ? activeList.length === 0 : activeList.includes(acc.id as Exclude<RobotAccessory, 'none'>);
+                  return (
+                    <button
+                      key={acc.id}
+                      type="button"
+                      onClick={() => {
+                        const nextList = isNone
+                          ? clearAllAccessories()
+                          : toggleAccessory(activeList, acc.id as RobotAccessory);
+                        onChangeCustomization({
+                          accessories: nextList,
+                          accessory: primaryAccessoryFromList(nextList),
+                        });
+                      }}
+                      className={`rounded-2xl px-3 py-2 text-xs font-semibold transition-colors min-h-[40px] flex items-center justify-center gap-1.5 ${
+                        active ? 'bg-sky-400/20 border border-sky-400/45 text-sky-100' : 'glass-button text-slate-300'
+                      }`}
+                    >
+                      {!isNone && (
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${active ? 'bg-sky-300' : 'bg-white/20'}`}
+                        />
+                      )}
+                      <span>{acc.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
 
         <div>
           <h3 className="text-xs font-semibold text-slate-300 mb-2">لون إضاءة الوجه (يمكنك اختيار أي لون أو طلبه بالصوت)</h3>

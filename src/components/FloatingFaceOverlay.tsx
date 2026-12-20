@@ -21,6 +21,7 @@ interface FloatingFaceOverlayProps {
   gesture?: RobotGesture | null;
   positionCmd?: { id: number; target: FloatingFacePosition } | null;
   accessory: RobotAccessory;
+  accessories?: RobotAccessory[];
   theme: FaceTheme;
   customColor?: string | null;
   audioLevelRef: React.MutableRefObject<number>;
@@ -55,6 +56,7 @@ export const FloatingFaceOverlay: React.FC<FloatingFaceOverlayProps> = ({
   gesture = null,
   positionCmd = null,
   accessory,
+  accessories,
   theme,
   customColor = null,
   audioLevelRef,
@@ -328,6 +330,7 @@ export const FloatingFaceOverlay: React.FC<FloatingFaceOverlayProps> = ({
             mood={mood}
             gesture={gesture}
             accessory={accessory}
+            accessories={accessories}
             theme={theme}
             customColor={customColor}
             audioLevelRef={audioLevelRef}

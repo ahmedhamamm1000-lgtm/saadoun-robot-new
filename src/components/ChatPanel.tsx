@@ -81,6 +81,7 @@ interface ChatPanelProps {
   faceTheme?: FaceTheme;
   customFaceColor?: string | null;
   accessory?: RobotAccessory;
+  accessories?: RobotAccessory[];
   autoSpeakEnabled?: boolean;
   onToggleAutoSpeak?: () => void;
   welcomeTitle?: string;
@@ -198,6 +199,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
   faceTheme = 'ice',
   customFaceColor = null,
   accessory = 'none',
+  accessories,
   autoSpeakEnabled = false,
   onToggleAutoSpeak,
   welcomeTitle,
@@ -1161,6 +1163,7 @@ export const ChatPanel: React.FC<ChatPanelProps> = ({
                     robotName={robotName}
                     mood="thinking"
                     accessory={accessory}
+                    accessories={accessories}
                     theme={faceTheme}
                     customColor={customFaceColor}
                     audioLevelRef={miniAudioLevelRef}

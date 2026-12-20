@@ -53,6 +53,20 @@ service cloud.firestore {
       return m is string && m in ['idle', 'happy', 'thinking', 'listening', 'speaking', 'surprised', 'sad', 'calm', 'alert', 'sleeping'];
     }
 
+    function isValidFeatureFlags(flags) {
+      return flags is map &&
+        flags.keys().hasOnly(['liveVoice', 'imageGen', 'webSearch', 'guardCamera', 'codeEditor']) &&
+        (!('liveVoice' in flags) || flags.liveVoice is bool) &&
+        (!('imageGen' in flags) || flags.imageGen is bool) &&
+        (!('webSearch' in flags) || flags.webSearch is bool) &&
+        (!('guardCamera' in flags) || flags.guardCamera is bool) &&
+        (!('codeEditor' in flags) || flags.codeEditor is bool);
+    }
+
+    function isValidAccessoriesList(list) {
+      return list is list && list.size() <= 6;
+    }
+
     // ---- Validation Blueprints ----
     function isValidUserProfile(data) {
       return data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
@@ -63,14 +77,38 @@ service cloud.firestore {
         data.robotName is string && data.robotName.size() > 0 && data.robotName.size() <= 40 &&
         isValidVoice(data.voice) &&
         isValidAccessory(data.accessory) &&
+        (!('accessories' in data) || isValidAccessoriesList(data.accessories)) &&
         (!('username' in data) || (data.username is string && data.username.size() <= 40)) &&
         (!('userSystemPrompt' in data) || (data.userSystemPrompt is string && data.userSystemPrompt.size() <= 2000)) &&
         (!('dailyCreditsLimit' in data) || (data.dailyCreditsLimit is int && data.dailyCreditsLimit >= 0 && data.dailyCreditsLimit <= 100000)) &&
         (!('dailyCreditsUsed' in data) || (data.dailyCreditsUsed is int && data.dailyCreditsUsed >= 0 && data.dailyCreditsUsed <= 100000)) &&
         (!('bonusCredits' in data) || (data.bonusCredits is int && data.bonusCredits >= 0 && data.bonusCredits <= 1000000)) &&
         (!('lastCreditDate' in data) || (data.lastCreditDate is string && data.lastCreditDate.size() <= 16)) &&
+        (!('isBanned' in data) || data.isBanned is bool) &&
+        (!('banReason' in data) || (data.banReason is string && data.banReason.size() <= 400)) &&
+        (!('banUntil' in data) || (data.banUntil is string && data.banUntil.size() <= 40)) &&
+        (!('planExpiresAt' in data) || (data.planExpiresAt is string && data.planExpiresAt.size() <= 40)) &&
+        (!('adminNotice' in data) || (data.adminNotice is string && data.adminNotice.size() <= 500)) &&
+        (!('featureFlags' in data) || isValidFeatureFlags(data.featureFlags)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.action is string && data.action in [
+          'user_edit', 'user_ban', 'user_unban', 'user_delete',
+          'credits_update', 'plan_change', 'feature_flags', 'bulk_action',
+          'recharge_approved', 'recharge_rejected', 'explorer_delete'
+        ] &&
+        data.targetUid is string && data.targetUid.size() <= 128 &&
+        data.targetName is string && data.targetName.size() <= 100 &&
+        data.adminUid is string && data.adminUid == request.auth.uid &&
+        data.adminEmail is string && data.adminEmail.size() <= 160 &&
+        data.summary is string && data.summary.size() <= 500 &&
+        (!('oldValue' in data) || (data.oldValue is string && data.oldValue.size() <= 400)) &&
+        (!('newValue' in data) || (data.newValue is string && data.newValue.size() <= 400)) &&
+        data.createdAt is timestamp;
     }
 
     function isValidPrivateProfile(data) {
@@ -168,6 +206,17 @@ service cloud.firestore {
       allow list, write: if false;
     }
 
+    // ---- Immutable Admin Audit Logs ----
+    match /auditLogs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(logId) &&
+        isValidAuditLog(incoming()) &&
+        incoming().id == logId &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
     // ---- Global Settings (readable by signed-in and guests for pricing/prompt display) ----
     match /settings/{settingId} {
       allow get: if isValidId(settingId);
@@ -228,6 +277,7 @@ service cloud.firestore {
         incoming().role == 'user' &&
         incoming().plan == 'free' &&
         (!('bonusCredits' in incoming()) || incoming().bonusCredits == 0) &&
+        (!('isBanned' in incoming()) || incoming().isBanned == false) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
 
@@ -237,11 +287,18 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Admin manages plans & user credits
-          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'dailyCreditsLimit', 'dailyCreditsUsed', 'bonusCredits', 'lastCreditDate', 'updatedAt'])) ||
-          // Owner updates profile, username, robot appearance, voice, personal prompt, OR increments own usage counter (never bonusCredits or plan!)
+          // Admin manages full user profile, plans, credits, bans, expiry, notices, and feature flags
+          (isAdmin() && incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'username', 'robotName', 'voice', 'accessory', 'accessories',
+              'userSystemPrompt', 'plan', 'dailyCreditsLimit', 'dailyCreditsUsed',
+              'bonusCredits', 'lastCreditDate', 'isBanned', 'banReason', 'banUntil',
+              'planExpiresAt', 'adminNotice', 'featureFlags', 'updatedAt'
+            ]) &&
+            (!('username' in incoming()) || incoming().username == '' || (incoming().username is string && incoming().username.matches('^[a-z0-9_\\.\\-]{3,40}$')))) ||
+          // Owner updates profile, username, robot appearance, voice, accessories, personal prompt (never ban/flags/plan/role/bonus!)
           (isOwner(userId) && incoming().role == existing().role && incoming().plan == existing().plan &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['voice', 'accessory', 'robotName', 'displayName', 'username', 'photoURL', 'userSystemPrompt', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['voice', 'accessory', 'accessories', 'robotName', 'displayName', 'username', 'photoURL', 'userSystemPrompt', 'updatedAt']) &&
             (!('username' in incoming()) || incoming().username == '' || (incoming().username is string && incoming().username.matches('^[a-z0-9_\\.\\-]{3,40}$')))) ||
           (isOwner(userId) && incoming().role == existing().role && incoming().plan == existing().plan &&
             incoming().diff(existing()).affectedKeys().hasOnly(['dailyCreditsUsed', 'bonusCredits', 'lastCreditDate', 'updatedAt']) &&
