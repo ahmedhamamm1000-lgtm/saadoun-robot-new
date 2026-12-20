@@ -44,6 +44,7 @@ import {
   getDocs,
   increment,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -1274,6 +1275,25 @@ export default function App() {
     });
     return unsubToken;
   }, []);
+
+  // Listen in real time to /admins/{uid} so promoting or demoting a user takes effect instantly
+  useEffect(() => {
+    if (!user?.uid) {
+      setIsListedAdmin(false);
+      return;
+    }
+    const unsubAdmin = onSnapshot(
+      doc(db, 'admins', user.uid),
+      (snap) => {
+        setIsListedAdmin(snap.exists());
+        setAuthVersion((v) => v + 1);
+      },
+      () => {
+        setIsListedAdmin(false);
+      }
+    );
+    return unsubAdmin;
+  }, [user?.uid]);
 
   const loadConversationMessages = useCallback(
     async (convId: string) => {

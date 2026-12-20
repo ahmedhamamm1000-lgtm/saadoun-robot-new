@@ -17,6 +17,7 @@ import {
   Bell,
   Calendar,
   Sliders,
+  Crown,
 } from 'lucide-react';
 import {
   collection,
@@ -25,9 +26,10 @@ import {
   getDoc,
   getDocs,
   serverTimestamp,
+  setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { db } from '../../lib/firebase';
+import { ADMIN_EMAIL, auth, db } from '../../lib/firebase';
 import { RechargeRequestRecord, UserProfileRecord } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
 import {
@@ -85,8 +87,26 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
   const [exploringUser, setExploringUser] = useState<UserProfileRecord | null>(null);
   const [deletingUser, setDeletingUser] = useState<UserProfileRecord | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
+  const [roleTarget, setRoleTarget] = useState<{ user: UserProfileRecord; makeAdmin: boolean } | null>(null);
+  const [roleBusy, setRoleBusy] = useState(false);
+  const [adminUids, setAdminUids] = useState<Set<string>>(new Set());
   const [bonusDrafts, setBonusDrafts] = useState<Record<string, string>>({});
   const [toast, setToast] = useState<string | null>(null);
+
+  const loadAdminList = useCallback(async () => {
+    try {
+      const snap = await getDocs(collection(db, 'admins'));
+      const set = new Set<string>();
+      snap.forEach((d) => set.add(d.id));
+      setAdminUids(set);
+    } catch {
+      // non-fatal
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAdminList();
+  }, [loadAdminList, users.length]);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -221,6 +241,13 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
           await deleteDoc(doc(db, 'usernames', target.username)).catch(() => undefined);
         }
       }
+      // 3b. Remove delegated admin grant if present
+      await deleteDoc(doc(db, 'admins', uid)).catch(() => undefined);
+      setAdminUids((prev) => {
+        const next = new Set(prev);
+        next.delete(uid);
+        return next;
+      });
       // 4. Delete root user document
       await deleteDoc(doc(db, 'users', uid));
 
@@ -245,6 +272,67 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
       onError(err instanceof Error ? `تعذر حذف المستخدم: ${err.message}` : 'تعذر حذف المستخدم.');
     } finally {
       setDeletingBusy(false);
+    }
+  };
+
+  const handleToggleAdminRole = async (target: UserProfileRecord, makeAdmin: boolean) => {
+    const actor = auth.currentUser;
+    if (!actor) return;
+    const targetEmail = (emailsByUid[target.uid] || '').trim().toLowerCase();
+    if (!makeAdmin && (target.uid === actor.uid || targetEmail === ADMIN_EMAIL.toLowerCase())) {
+      onError('لا يمكن سحب صلاحية الأدمن من حساب المالك الأساسي أو من نفسك.');
+      setRoleTarget(null);
+      return;
+    }
+    setRoleBusy(true);
+    try {
+      if (makeAdmin) {
+        await setDoc(doc(db, 'admins', target.uid), {
+          uid: target.uid,
+          displayName: (target.displayName || 'مستخدم').slice(0, 80),
+          email: targetEmail.slice(0, 160),
+          grantedByUid: actor.uid,
+          grantedByEmail: (actor.email || ADMIN_EMAIL).slice(0, 160),
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        await deleteDoc(doc(db, 'admins', target.uid));
+      }
+      await updateDoc(doc(db, 'users', target.uid), {
+        role: makeAdmin ? 'admin' : 'user',
+        updatedAt: serverTimestamp(),
+      });
+      setAdminUids((prev) => {
+        const next = new Set(prev);
+        if (makeAdmin) next.add(target.uid);
+        else next.delete(target.uid);
+        return next;
+      });
+      onUsersChange((prev) =>
+        prev.map((row) =>
+          row.uid === target.uid ? { ...row, role: makeAdmin ? 'admin' : 'user' } : row
+        )
+      );
+      await writeAuditLog({
+        action: 'role_change',
+        targetUid: target.uid,
+        targetName: target.displayName || 'مستخدم',
+        summary: makeAdmin
+          ? `منح صلاحية الأدمن الكاملة للمستخدم ${target.displayName || target.uid}`
+          : `سحب صلاحية الأدمن من المستخدم ${target.displayName || target.uid}`,
+        oldValue: makeAdmin ? 'user' : 'admin',
+        newValue: makeAdmin ? 'admin' : 'user',
+      });
+      setRoleTarget(null);
+      showToast(
+        makeAdmin
+          ? `تم منح صلاحية الأدمن لـ ${target.displayName || 'المستخدم'} بنجاح وتفعيله فوراً!`
+          : `تم سحب صلاحية الأدمن من ${target.displayName || 'المستخدم'} بنجاح.`
+      );
+    } catch (err) {
+      onError(err instanceof Error ? `تعذر تحديث صلاحية الأدمن: ${err.message}` : 'تعذر تحديث صلاحية الأدمن.');
+    } finally {
+      setRoleBusy(false);
     }
   };
 
@@ -521,6 +609,10 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
             const busy = busyUid === u.uid;
             const isSelected = selectedUids.has(u.uid);
             const email = emailsByUid[u.uid] || '';
+            const isOwnerAccount = email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+            const isDelegatedAdmin = adminUids.has(u.uid);
+            const isEffectiveAdmin = isOwnerAccount || isDelegatedAdmin || u.role === 'admin';
+            const isSelf = auth.currentUser?.uid === u.uid;
 
             return (
               <div
@@ -564,6 +656,17 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
                             @{u.username}
                           </span>
                         )}
+                        {isOwnerAccount ? (
+                          <span className="rounded-md bg-amber-500/25 border border-amber-400/40 px-2 py-0.5 text-[10px] font-extrabold text-amber-200 flex items-center gap-1">
+                            <Crown className="w-3 h-3" />
+                            <span>المالك</span>
+                          </span>
+                        ) : isEffectiveAdmin ? (
+                          <span className="rounded-md bg-emerald-500/25 border border-emerald-400/40 px-2 py-0.5 text-[10px] font-extrabold text-emerald-200 flex items-center gap-1">
+                            <Crown className="w-3 h-3" />
+                            <span>أدمن</span>
+                          </span>
+                        ) : null}
                         <span className="rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-bold text-slate-200 uppercase">
                           {u.plan || 'free'}
                         </span>
@@ -623,6 +726,26 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
                       <FolderSearch className="w-3.5 h-3.5" />
                       <span>المستكشف</span>
                     </button>
+                    {!isOwnerAccount && !isSelf && (
+                      <button
+                        type="button"
+                        disabled={busy || roleBusy}
+                        onClick={() =>
+                          setRoleTarget({
+                            user: u,
+                            makeAdmin: !(isDelegatedAdmin && u.role === 'admin'),
+                          })
+                        }
+                        className={`rounded-xl px-3 py-1.5 text-xs font-bold flex items-center gap-1 min-h-[34px] border ${
+                          isDelegatedAdmin && u.role === 'admin'
+                            ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-100 hover:bg-red-500/20 hover:border-red-400/40 hover:text-red-100'
+                            : 'bg-amber-500/15 border-amber-400/35 text-amber-200 hover:bg-amber-500/25'
+                        }`}
+                      >
+                        <Crown className="w-3.5 h-3.5" />
+                        <span>{isDelegatedAdmin && u.role === 'admin' ? 'سحب الأدمن' : 'منح أدمن'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={busy}
@@ -795,6 +918,36 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
         }}
         onCancel={() => {
           if (!deletingBusy) setDeletingUser(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(roleTarget)}
+        title={
+          roleTarget?.makeAdmin
+            ? `منح صلاحية الأدمن للمستخدم: ${roleTarget?.user.displayName || ''}`
+            : `سحب صلاحية الأدمن من: ${roleTarget?.user.displayName || ''}`
+        }
+        description={
+          roleTarget?.makeAdmin
+            ? 'سيحصل هذا المستخدم فوراً على صلاحيات لوحة الإدارة الكاملة (إدارة المستخدمين، الخطط، الإعدادات العامة، وطلبات الشحن). يمكنك سحب الصلاحية منه في أي وقت.'
+            : 'سيتم إرجاع هذا المستخدم إلى حساب عادي فوراً وسحب وصوله للوحة الإدارة.'
+        }
+        confirmLabel={
+          roleBusy
+            ? 'جاري التنفيذ...'
+            : roleTarget?.makeAdmin
+              ? 'نعم، امنح صلاحية الأدمن'
+              : 'نعم، اسحب الصلاحية'
+        }
+        variant={roleTarget?.makeAdmin ? 'warning' : 'danger'}
+        onConfirm={() => {
+          if (roleTarget && !roleBusy) {
+            void handleToggleAdminRole(roleTarget.user, roleTarget.makeAdmin);
+          }
+        }}
+        onCancel={() => {
+          if (!roleBusy) setRoleTarget(null);
         }}
       />
     </div>

@@ -286,6 +286,7 @@ export interface AuditLogRecord {
     | 'plan_change'
     | 'feature_flags'
     | 'bulk_action'
+    | 'role_change'
     | 'recharge_approved'
     | 'recharge_rejected'
     | 'explorer_delete';

@@ -33,12 +33,25 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Admin strictly requires verified email matching the developer account or /admins allowlist
+    // Primary owner strictly requires verified email matching ahmedhamamm1000@gmail.com
+    function isPrimaryOwner() {
+      return isVerified() && request.auth.token.email.lower() == 'ahmedhamamm1000@gmail.com';
+    }
+
+    // Admin is either the verified primary owner OR an explicit UID granted inside /admins/{uid}
     function isAdmin() {
-      return isVerified() && (
-        request.auth.token.email.lower() == 'ahmedhamamm1001@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      return isPrimaryOwner() || (
+        isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
+    }
+
+    function isValidAdminGrant(data, adminUid) {
+      return data.uid is string && data.uid == adminUid &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 80)) &&
+        (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+        data.grantedByUid is string && data.grantedByUid == request.auth.uid &&
+        data.grantedByEmail is string && data.grantedByEmail.size() <= 160 &&
+        data.createdAt is timestamp;
     }
 
     function isValidVoice(v) {
@@ -99,7 +112,7 @@ service cloud.firestore {
         data.action is string && data.action in [
           'user_edit', 'user_ban', 'user_unban', 'user_delete',
           'credits_update', 'plan_change', 'feature_flags', 'bulk_action',
-          'recharge_approved', 'recharge_rejected', 'explorer_delete'
+          'role_change', 'recharge_approved', 'recharge_rejected', 'explorer_delete'
         ] &&
         data.targetUid is string && data.targetUid.size() <= 128 &&
         data.targetName is string && data.targetName.size() <= 100 &&
@@ -200,10 +213,16 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // ---- Admins Allowlist ----
+    // ---- Admins Allowlist (Primary Owner or Delegated Admins granted from Admin Panel) ----
     match /admins/{adminUid} {
       allow get: if isValidId(adminUid) && (isOwner(adminUid) || isAdmin());
-      allow list, write: if false;
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(adminUid) &&
+        isValidAdminGrant(incoming(), adminUid) &&
+        incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminUid) && adminUid != request.auth.uid;
     }
 
     // ---- Immutable Admin Audit Logs ----
@@ -294,11 +313,11 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Admin manages full user profile, plans, credits, bans, expiry, notices, and feature flags
-          (isAdmin() && incoming().role == existing().role &&
+          // Admin manages full user profile, role (admin/user), plans, credits, bans, expiry, notices, and feature flags
+          (isAdmin() &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'username', 'robotName', 'voice', 'accessory', 'accessories',
-              'userSystemPrompt', 'plan', 'dailyCreditsLimit', 'dailyCreditsUsed',
+              'userSystemPrompt', 'role', 'plan', 'dailyCreditsLimit', 'dailyCreditsUsed',
               'bonusCredits', 'lastCreditDate', 'isBanned', 'banReason', 'banUntil',
               'planExpiresAt', 'adminNotice', 'featureFlags', 'updatedAt'
             ]) &&

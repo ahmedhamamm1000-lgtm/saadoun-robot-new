@@ -65,8 +65,8 @@ test('classifyLoginIdentifier distinguishes email, @username, username, and inva
 });
 
 test('isUnverifiedAdminEmailAccount detects duplicate unverified accounts sharing admin email', () => {
-  assert.equal(isUnverifiedAdminEmailAccount('ahmedhamamm1001@gmail.com', false, 'ahmedhamamm1001@gmail.com'), true);
-  assert.equal(isUnverifiedAdminEmailAccount('AhmedHamamm1001@Gmail.com', false, 'ahmedhamamm1001@gmail.com'), true);
-  assert.equal(isUnverifiedAdminEmailAccount('ahmedhamamm1001@gmail.com', true, 'ahmedhamamm1001@gmail.com'), false);
-  assert.equal(isUnverifiedAdminEmailAccount('other@gmail.com', false, 'ahmedhamamm1001@gmail.com'), false);
+  assert.equal(isUnverifiedAdminEmailAccount('ahmedhamamm1000@gmail.com', false, 'ahmedhamamm1000@gmail.com'), true);
+  assert.equal(isUnverifiedAdminEmailAccount('AhmedHamamm1000@Gmail.com', false, 'ahmedhamamm1000@gmail.com'), true);
+  assert.equal(isUnverifiedAdminEmailAccount('ahmedhamamm1000@gmail.com', true, 'ahmedhamamm1000@gmail.com'), false);
+  assert.equal(isUnverifiedAdminEmailAccount('other@gmail.com', false, 'ahmedhamamm1000@gmail.com'), false);
 });

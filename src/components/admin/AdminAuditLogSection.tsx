@@ -90,6 +90,7 @@ export const AdminAuditLogSection: React.FC = () => {
           <option value="user_unban" className="bg-slate-900">فك حظر</option>
           <option value="user_delete" className="bg-slate-900">حذف مستخدم</option>
           <option value="bulk_action" className="bg-slate-900">إجراء جماعي</option>
+          <option value="role_change" className="bg-slate-900">صلاحيات الأدمن</option>
           <option value="recharge_approved" className="bg-slate-900">قبول شحن</option>
           <option value="recharge_rejected" className="bg-slate-900">رفض شحن</option>
           <option value="explorer_delete" className="bg-slate-900">حذف من المستكشف</option>

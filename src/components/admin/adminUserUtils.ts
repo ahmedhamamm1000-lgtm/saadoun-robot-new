@@ -284,6 +284,7 @@ export function formatAuditActionArabic(action: AuditLogRecord['action']): strin
     plan_change: 'تغيير الباقة',
     feature_flags: 'تعديل صلاحيات المميزات',
     bulk_action: 'إجراء جماعي',
+    role_change: 'منح / سحب صلاحية الأدمن',
     recharge_approved: 'قبول طلب شحن',
     recharge_rejected: 'رفض طلب شحن',
     explorer_delete: 'حذف عنصر من المستكشف',

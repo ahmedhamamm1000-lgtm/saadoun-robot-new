@@ -263,6 +263,20 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "fromUid", "toUid", "kind", "payload", "createdAt"]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Explicit UID allowlist entry granting delegated admin privileges from the control panel.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 160 },
+        "grantedByUid": { "type": "string", "maxLength": 128 },
+        "grantedByEmail": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "grantedByUid", "grantedByEmail", "createdAt"]
     }
   },
   "firestore": {
@@ -280,6 +294,6 @@
     "/users/{userId}/conversations/{convId}/messages/{msgId}": { "schema": { "$ref": "Message" } },
     "/users/{userId}/guardLogs/{logId}": { "schema": { "$ref": "GuardLog" } },
     "/settings/{settingId}": { "schema": { "$ref": "GlobalSettings" } },
-    "/admins/{adminUid}": { "schema": { "type": "object" } }
+    "/admins/{adminUid}": { "schema": { "$ref": "AdminGrant" } }
   }
 }
