@@ -408,5 +408,162 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(logId) && (isOwner(userId) || isAdmin());
       }
     }
+
+    // ---- Real-Time Group Chat & Voice Rooms (8-digit join code) ----
+    function isValidRoomCode(code) {
+      return code is string && code.matches('^[0-9]{8}$');
+    }
+
+    function isRoomMember(roomCode) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/groupRooms/$(roomCode)) &&
+        request.auth.uid in get(/databases/$(database)/documents/groupRooms/$(roomCode)).data.memberIds;
+    }
+
+    function isRoomHost(roomCode) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/groupRooms/$(roomCode)) &&
+        get(/databases/$(database)/documents/groupRooms/$(roomCode)).data.hostUid == request.auth.uid;
+    }
+
+    function isValidGroupRoom(data) {
+      return isValidRoomCode(data.code) &&
+        data.title is string && data.title.size() > 0 && data.title.size() <= 80 &&
+        data.topic is string && data.topic.size() <= 300 &&
+        data.robotName is string && data.robotName.size() > 0 && data.robotName.size() <= 40 &&
+        data.hostUid is string && data.hostUid.size() > 0 && data.hostUid.size() <= 128 &&
+        data.hostName is string && data.hostName.size() <= 80 &&
+        data.memberIds is list && data.memberIds.size() <= 16 &&
+        data.autoAi is bool &&
+        data.isLocked is bool &&
+        data.pinnedNote is string && data.pinnedNote.size() <= 4000 &&
+        (!('lastAiSpeechId' in data) || (data.lastAiSpeechId is string && data.lastAiSpeechId.size() <= 64)) &&
+        (!('lastAiSpeechText' in data) || (data.lastAiSpeechText is string && data.lastAiSpeechText.size() <= 2000)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGroupParticipant(data) {
+      return data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128 &&
+        data.displayName is string && data.displayName.size() <= 80 &&
+        data.photoURL is string && data.photoURL.size() <= 200000 &&
+        data.inCall is bool &&
+        data.isMuted is bool &&
+        data.handRaised is bool &&
+        data.isSpeaking is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGroupMessage(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.senderUid is string && data.senderUid == request.auth.uid &&
+        data.senderName is string && data.senderName.size() <= 80 &&
+        data.senderPhoto is string && data.senderPhoto.size() <= 200000 &&
+        data.role is string && data.role in ['user', 'assistant', 'system'] &&
+        data.text is string && data.text.size() > 0 && data.text.size() <= 8000 &&
+        (!('triggeredBy' in data) || (data.triggeredBy is string && data.triggeredBy.size() <= 80)) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidGroupSignal(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.fromUid is string && data.fromUid == request.auth.uid &&
+        data.toUid is string && data.toUid.size() > 0 && data.toUid.size() <= 128 &&
+        data.kind is string && data.kind in ['offer', 'answer', 'ice'] &&
+        data.payload is string && data.payload.size() > 0 && data.payload.size() <= 12000 &&
+        data.createdAt is timestamp;
+    }
+
+    match /groupRooms/{roomCode} {
+      // Exact 8-digit get allowed for signed-in users so friends can join by code
+      allow get: if isSignedIn() && isValidRoomCode(roomCode);
+      // Prevent enumerating other users' rooms
+      allow list: if isAdmin() || (isSignedIn() && request.auth.uid in resource.data.memberIds);
+
+      allow create: if isSignedIn() &&
+        isValidRoomCode(roomCode) &&
+        isValidGroupRoom(incoming()) &&
+        incoming().code == roomCode &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().memberIds == [request.auth.uid] &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn() &&
+        isValidRoomCode(roomCode) &&
+        isValidGroupRoom(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          // Host or Admin can manage room settings, lock, kick, shared note, AI speech sync
+          ((isAdmin() || existing().hostUid == request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'topic', 'robotName', 'autoAi', 'isLocked',
+              'pinnedNote', 'memberIds', 'lastAiSpeechId', 'lastAiSpeechText', 'updatedAt'
+            ])) ||
+          // Non-host joining via exact 8-digit code when unlocked and room has space
+          (existing().isLocked != true &&
+            existing().memberIds.size() < 16 &&
+            !(request.auth.uid in existing().memberIds) &&
+            incoming().memberIds.hasAll(existing().memberIds) &&
+            request.auth.uid in incoming().memberIds &&
+            incoming().memberIds.size() == existing().memberIds.size() + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])) ||
+          // Existing member leaving the room
+          (request.auth.uid in existing().memberIds &&
+            !(request.auth.uid in incoming().memberIds) &&
+            existing().memberIds.hasAll(incoming().memberIds) &&
+            incoming().memberIds.size() == existing().memberIds.size() - 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])) ||
+          // Existing member updating shared pinned note or shared AI voice broadcast
+          (request.auth.uid in existing().memberIds &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'pinnedNote', 'lastAiSpeechId', 'lastAiSpeechText', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isAdmin() || (isSignedIn() && existing().hostUid == request.auth.uid);
+
+      match /participants/{memberUid} {
+        allow get, list: if isAdmin() || isRoomMember(roomCode);
+        allow create, update: if isSignedIn() &&
+          isValidId(memberUid) &&
+          isOwner(memberUid) &&
+          isRoomMember(roomCode) &&
+          isValidGroupParticipant(incoming()) &&
+          incoming().uid == request.auth.uid &&
+          incoming().updatedAt == request.time;
+        allow delete: if isAdmin() || isOwner(memberUid) || isRoomHost(roomCode);
+      }
+
+      match /messages/{msgId} {
+        allow get, list: if isAdmin() || isRoomMember(roomCode);
+        allow create: if isValidId(msgId) &&
+          isRoomMember(roomCode) &&
+          isValidGroupMessage(incoming()) &&
+          incoming().id == msgId &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isAdmin() || isRoomHost(roomCode);
+      }
+
+      match /signals/{signalId} {
+        allow get, list: if isAdmin() || (
+          isRoomMember(roomCode) &&
+          (resource.data.toUid == request.auth.uid || resource.data.fromUid == request.auth.uid)
+        );
+        allow create: if isValidId(signalId) &&
+          isRoomMember(roomCode) &&
+          isValidGroupSignal(incoming()) &&
+          incoming().id == signalId &&
+          incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isAdmin() || isRoomHost(roomCode) || (
+          isRoomMember(roomCode) &&
+          (existing().toUid == request.auth.uid || existing().fromUid == request.auth.uid)
+        );
+      }
+    }
   }
 }

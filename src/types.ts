@@ -6,7 +6,7 @@ export type VoiceOption = 'Puck' | 'Kore' | 'Charon' | 'Zephyr' | 'Fenrir';
 export type SttProvider = 'webspeech' | 'google-stt' | 'gemini-live';
 export type TtsProvider = 'google-tts' | 'local-speech';
 export type VoiceInteractionMode = 'continuous' | 'manual';
-export type ActiveTab = 'face' | 'chat' | 'guard' | 'code' | 'hardware' | 'customize' | 'diagnostics' | 'admin';
+export type ActiveTab = 'face' | 'chat' | 'rooms' | 'guard' | 'code' | 'hardware' | 'customize' | 'diagnostics' | 'admin';
 
 export type RobotGesture = 'laugh' | 'wink' | 'nod' | 'shake' | 'dance' | 'bounce' | 'spin';
 export type FloatingFacePosition =
@@ -312,3 +312,52 @@ export interface GlobalRobotSettings {
   plans: PricingPlan[];
   siteConfigJson?: string;
 }
+
+export interface GroupRoomRecord {
+  code: string;
+  title: string;
+  topic: string;
+  robotName: string;
+  hostUid: string;
+  hostName: string;
+  memberIds: string[];
+  autoAi: boolean;
+  isLocked: boolean;
+  pinnedNote: string;
+  lastAiSpeechId?: string;
+  lastAiSpeechText?: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface GroupRoomParticipant {
+  uid: string;
+  displayName: string;
+  photoURL: string;
+  inCall: boolean;
+  isMuted: boolean;
+  handRaised: boolean;
+  isSpeaking: boolean;
+  updatedAt?: unknown;
+}
+
+export interface GroupRoomMessage {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  senderPhoto: string;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  triggeredBy?: string;
+  createdAt?: unknown;
+}
+
+export interface GroupRoomSignal {
+  id: string;
+  fromUid: string;
+  toUid: string;
+  kind: 'offer' | 'answer' | 'ice';
+  payload: string;
+  createdAt?: unknown;
+}
+

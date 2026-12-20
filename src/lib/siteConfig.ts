@@ -106,7 +106,7 @@ const VALID_ACCESSORIES = new Set<RobotAccessory>(['none', 'glasses', 'headset',
 const VALID_PLACEMENTS = new Set<SiteCustomSection['placement']>(['hero', 'chat', 'footer']);
 const VALID_BUTTON_PLACEMENTS = new Set<SiteCustomButton['placement']>(['header', 'hero', 'chat', 'footer']);
 const VALID_BUTTON_STYLES = new Set<SiteCustomButton['style']>(['primary', 'glass', 'emerald', 'amber']);
-const VALID_BUTTON_TABS = new Set(['face', 'chat', 'guard', 'code', 'customize']);
+const VALID_BUTTON_TABS = new Set(['face', 'chat', 'rooms', 'guard', 'code', 'customize']);
 
 function isSafeHttpUrl(url: string): boolean {
   try {
@@ -421,6 +421,15 @@ export interface AdminSiteEditPayload {
     description?: string;
     code: string;
   };
+  codePatches?: Array<{
+    id?: string;
+    filePath: string;
+    operation?: SiteCodeOperation;
+    language?: string;
+    title: string;
+    description?: string;
+    code: string;
+  }>;
   removeCodePatchTitle?: string;
   clearCodePatches?: boolean;
   resetVisualOverrides?: boolean;
@@ -824,17 +833,24 @@ export function applyAdminSiteEditPatch(
     appliedChanges.push('حذف جميع باتشات ملفات الموقع');
   }
 
-  if (payload.addOrUpdateCodePatch && (payload.addOrUpdateCodePatch.title || payload.addOrUpdateCodePatch.code)) {
-    const cleanPatch = sanitizeSiteCodePatch(
-      {
-        ...payload.addOrUpdateCodePatch,
-        id: payload.addOrUpdateCodePatch.id || `patch_${now}`,
-        updatedAt: now,
-        enabled: true,
-      },
-      nextOverrides.codePatches.length
-    );
-    if (cleanPatch) {
+  const incomingPatches = [
+    ...(payload.addOrUpdateCodePatch ? [payload.addOrUpdateCodePatch] : []),
+    ...(Array.isArray(payload.codePatches) ? payload.codePatches.slice(0, MAX_CODE_PATCHES) : []),
+  ];
+
+  if (incomingPatches.length > 0) {
+    incomingPatches.forEach((rawPatch, batchIdx) => {
+      if (!rawPatch || (!rawPatch.title && !rawPatch.code)) return;
+      const cleanPatch = sanitizeSiteCodePatch(
+        {
+          ...rawPatch,
+          id: rawPatch.id || `patch_${now}_${batchIdx}`,
+          updatedAt: now,
+          enabled: true,
+        },
+        nextOverrides.codePatches.length + batchIdx
+      );
+      if (!cleanPatch) return;
       const existingIdx = nextOverrides.codePatches.findIndex(
         (p) =>
           p.id === cleanPatch.id ||
@@ -847,7 +863,7 @@ export function applyAdminSiteEditPatch(
         nextOverrides.codePatches = [cleanPatch, ...nextOverrides.codePatches].slice(0, MAX_CODE_PATCHES);
         appliedChanges.push(`توليد باتش كود للملف ${cleanPatch.filePath}`);
       }
-    }
+    });
   }
 
   if (typeof payload.removeCodePatchTitle === 'string' && payload.removeCodePatchTitle.trim()) {
@@ -907,6 +923,29 @@ export function diagnoseAndRepairSiteConfig(settings: GlobalRobotSettings): {
     issuesFound.push(`الرصيد اليومي خارج النطاق المسموح (${String(repaired.defaultDailyCredits)})`);
     repaired.defaultDailyCredits = 15;
     repairsApplied.push('تصحيح الرصيد اليومي الافتراضي إلى 15');
+  }
+
+  // Repair malformed pricing plans (empty names or negative/NaN numbers)
+  let plansFixed = false;
+  repaired.plans = repaired.plans.map((p, idx) => {
+    const cleanName = typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 60) : `باقة ${idx + 1}`;
+    const cleanPrice = Number.isFinite(p.priceEgp) && p.priceEgp >= 0 ? p.priceEgp : 0;
+    const cleanCredits = Number.isFinite(p.credits) && p.credits >= 0 ? Math.round(p.credits) : 0;
+    const cleanDaily = Number.isFinite(p.dailyLimit) && p.dailyLimit >= 0 ? Math.round(p.dailyLimit) : 15;
+    if (cleanName !== p.name || cleanPrice !== p.priceEgp || cleanCredits !== p.credits || cleanDaily !== p.dailyLimit) {
+      plansFixed = true;
+    }
+    return {
+      ...p,
+      name: cleanName,
+      priceEgp: cleanPrice,
+      credits: cleanCredits,
+      dailyLimit: cleanDaily,
+    };
+  });
+  if (plansFixed) {
+    issuesFound.push('قيم غير صالحة في باقات الشحن (أسعار أو نقاط سالبة/فارغة)');
+    repairsApplied.push('تصحيح بيانات باقات الشحن تلقائياً');
   }
 
   if (settings.siteConfigJson && typeof settings.siteConfigJson === 'string') {

@@ -25,6 +25,7 @@ import {
   ExternalLink,
   Bell,
   Ban,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -152,6 +153,8 @@ import { CustomizationPanel } from './components/CustomizationPanel';
 import { DiagnosticsPanel } from './components/DiagnosticsPanel';
 import { AdminPanel } from './components/AdminPanel';
 import { AdminAIVoiceEditor } from './components/AdminAIVoiceEditor';
+import { GroupRoomsPanel } from './components/group/GroupRoomsPanel';
+import { extractRoomCodeFromSearch } from './lib/groupRooms';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { AuthModal } from './components/AuthModal';
 import { UserSettingsModal } from './components/UserSettingsModal';
@@ -288,7 +291,16 @@ function makeInitialConversation(robotName = 'سعدون'): ConversationSummary 
 }
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('face');
+  const [pendingRoomCode, setPendingRoomCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return extractRoomCodeFromSearch(window.location.search);
+  });
+  const [activeTab, setActiveTab] = useState<ActiveTab>(() => {
+    if (typeof window !== 'undefined' && extractRoomCodeFromSearch(window.location.search)) {
+      return 'rooms';
+    }
+    return 'face';
+  });
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [moodOverride, setMoodOverride] = useState<RobotMood | null>(null);
   const [faceGesture, setFaceGesture] = useState<RobotGesture | null>(null);
@@ -2799,6 +2811,7 @@ export default function App() {
   const navItems: Array<{ id: ActiveTab; label: string; icon: typeof Smile }> = [
     { id: 'face', label: 'الوجه', icon: Smile },
     { id: 'chat', label: 'الدردشة', icon: MessageSquare },
+    { id: 'rooms', label: 'غرف جماعية', icon: Users },
     ...(siteOverrides.showCameraTab && effectiveFlags.guardCamera ? [{ id: 'guard' as ActiveTab, label: 'الكاميرا', icon: Camera }] : []),
     ...(siteOverrides.showCodeTab && effectiveFlags.codeEditor ? [{ id: 'code' as ActiveTab, label: 'الأكواد', icon: Code2 }] : []),
     ...(isAdmin ? [{ id: 'hardware' as ActiveTab, label: 'ESP32', icon: Cpu }] : []),
@@ -3494,6 +3507,29 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'rooms' && (
+            <GroupRoomsPanel
+              user={user}
+              effectiveDisplayName={effectiveDisplayName}
+              effectiveUserAvatar={effectiveUserAvatar || ''}
+              effectiveRobotName={effectiveRobotName}
+              isAdmin={isAdmin}
+              isBanned={isCurrentUserBanned}
+              globalSettings={globalSettings}
+              consumeCredit={consumeCredit}
+              onOpenAuth={handleOpenAuth}
+              initialRoomCode={pendingRoomCode}
+              onClearInitialRoomCode={() => {
+                setPendingRoomCode(null);
+                if (typeof window !== 'undefined' && window.location.search.includes('room=')) {
+                  const url = new URL(window.location.href);
+                  url.searchParams.delete('room');
+                  window.history.replaceState({}, '', url.toString());
+                }
+              }}
+            />
+          )}
+
           {activeTab === 'guard' && effectiveFlags.guardCamera && (
             <GuardModePanel
               guardLogs={guardLogs}
@@ -3669,8 +3705,9 @@ export default function App() {
               const mobileItems = [
                 { id: 'face' as ActiveTab, label: 'الوجه', icon: Smile },
                 { id: 'chat' as ActiveTab, label: 'دردشة', icon: MessageSquare },
-                ...(siteOverrides.showCameraTab ? [{ id: 'guard' as ActiveTab, label: 'كاميرا', icon: Camera }] : []),
-                ...(siteOverrides.showCodeTab ? [{ id: 'code' as ActiveTab, label: 'أكواد', icon: Code2 }] : []),
+                { id: 'rooms' as ActiveTab, label: 'غرف', icon: Users },
+                ...(siteOverrides.showCameraTab && effectiveFlags.guardCamera ? [{ id: 'guard' as ActiveTab, label: 'كاميرا', icon: Camera }] : []),
+                ...(siteOverrides.showCodeTab && effectiveFlags.codeEditor ? [{ id: 'code' as ActiveTab, label: 'أكواد', icon: Code2 }] : []),
                 { id: 'customize' as ActiveTab, label: 'إعدادات', icon: Sliders },
                 ...(isAdmin ? [{ id: 'diagnostics' as ActiveTab, label: 'تشخيص', icon: Activity }] : []),
               ];

@@ -725,24 +725,28 @@ export async function runAdminSiteEditorClient(params: {
   instruction?: string;
   audioBase64?: string;
   audioMimeType?: string;
+  attachedErrorText?: string;
+  attachedFileName?: string;
+  attachedFileContent?: string;
+  attachedScreenshotDataUrl?: string;
   currentSnapshotJson: string;
 }): Promise<AdminEditorAIResult> {
   const ai = createClientAi();
-  const systemInstruction = `أنت "مساعد المدير الذكي" المخصص حصرياً لمدير الموقع (المهندس أحمد رمضان همام).
-مهمتك: فهم طلب المدير (سواء مكتوب أو منطوق في تسجيل صوتي) والتفكير بخطوات واضحة ثم تنفيذ كل ما يمكن تطبيقه فوراً عبر إعدادات الموقع الحية وإرجاع كائن JSON صارم فقط بدون أي نص خارج JSON.
+  const systemInstruction = `أنت "كبير مهندسي الموقع ومساعد المدير الذكي" المخصص حصرياً لمدير الموقع (المهندس أحمد رمضان همام).
+مهمتك: فهم طلب المدير (مكتوب أو منطوق صوتياً أو مرفق بخطأ/ملف كود/لقطة شاشة)، التفكير بخطوات هندسية دقيقة، تشخيص السبب الجذري لأي خطأ، وتنفيذ كل ما يمكن تطبيقه فوراً على إعدادات الموقع الحية + توليد باتشات كود متعددة الملفات (multi-file atomic patches) إن لزم، وإرجاع كائن JSON صارم فقط بدون أي نص خارج JSON.
 
 هيكل JSON المطلوب:
 {
   "transcript": "النص المنطوق إن وُجد تسجيل صوتي (أو نفس الطلب النصي)",
   "thinkingSteps": [
-    "خطوة 1: فهم طلب المدير وتحديد الأجزاء المتأثرة",
-    "خطوة 2: اختيار التعديلات الآمنة التي تُطبّق فوراً على الواجهة والذاكرة",
-    "خطوة 3: التحقق من عدم كسر أي ميزة أو رابط"
+    "خطوة 1: التشخيص الدقيق للمشكلة أو الطلب وتحديد الملفات المتأثرة",
+    "خطوة 2: اختيار التعديلات الحية الآمنة التي تُطبّق فوراً على الواجهة والذاكرة والـ CSS",
+    "خطوة 3: تصميم باتشات الكود الدقيقة (إضافة/تعديل/حذف) لكل ملف متأثر والتحقق من الأمان"
   ],
   "sourceCodeRequests": [
-    "إن كان هناك جزء يتطلب تعديل كود مصدري حقيقي (مثل بناء خادم جديد أو تغيير بنية React المجمّعة على Vercel)، اذكره هنا بوضوح وأمانة؛ وإلا اترك المصفوفة فارغة []"
+    "إن كان هناك جزء يتطلب تعديل كود مصدري حقيقي على السورس المرفوع على Vercel/GitHub، اذكره هنا بوضوح وأمانة مع المسارات؛ وإلا اترك المصفوفة فارغة []"
   ],
-  "reply": "رد مختصر وواضح باللهجة المصرية يؤكد ما تم تعديله بدقة، ويوضح بأمانة إن كان هناك جزء يحتاج تعديل كود مصدري",
+  "reply": "رد احترافي واضح ومختصر باللهجة المصرية يؤكد ما تم إصلاحه وتطبيقه فوراً، وما تم توليده في تبويب الأكواد، ويشير بأمانة إلى ما يحتاج رفع على GitHub/Vercel",
   "patch": {
     "appName": "اسم التطبيق والروبوت الجديد",
     "globalSystemPrompt": "استبدال البرومبت العام بالكامل",
@@ -778,7 +782,7 @@ export async function runAdminSiteEditorClient(params: {
     "addCustomButton": {
       "label": "نص الزر الجديد",
       "action": "tab | url | prompt",
-      "target": "chat | face | guard | code | customize | https://... | نص رسالة ترسل للروبوت",
+      "target": "chat | face | guard | code | customize | rooms | https://... | نص رسالة ترسل للروبوت",
       "placement": "header | hero | chat | footer",
       "style": "primary | glass | emerald | amber"
     },
@@ -806,14 +810,16 @@ export async function runAdminSiteEditorClient(params: {
     "appendCustomCss": "قواعد CSS إضافية تُضاف فوراً فوق القواعد الحية الموجودة",
     "clearCustomCss": true,
     "toggleCustomCss": true,
-    "addOrUpdateCodePatch": {
-      "filePath": "مسار الملف الحقيقي من خريطة الموقع مثل src/components/ChatPanel.tsx",
-      "operation": "add | modify | remove",
-      "language": "tsx | ts | css | json | firestore",
-      "title": "عنوان مختصر للتعديل",
-      "description": "شرح واضح للتعديل وأين يوضع في الملف",
-      "code": "الكود الكامل الحقيقي الجاهز للتطبيق أو النسخ"
-    },
+    "codePatches": [
+      {
+        "filePath": "مسار الملف الحقيقي من خريطة الموقع مثل src/components/ChatPanel.tsx",
+        "operation": "add | modify | remove",
+        "language": "tsx | ts | css | json | firestore",
+        "title": "عنوان مختصر ودقيق للتعديل",
+        "description": "شرح السبب الجذري وما الذي يتغير وأين يوضع بدقة",
+        "code": "الكود الكامل الحقيقي الجاهز للتطبيق أو التصدير كملف .diff"
+      }
+    ],
     "removeCodePatchTitle": "عنوان أو مسار الباتش المراد حذفه",
     "clearCodePatches": true,
     "resetVisualOverrides": true,
@@ -826,9 +832,9 @@ ${buildSiteFileMapPromptText()}
 
 قواعد صارمة:
 - لأي تعديل شكلي أو تصميم أو أنيميشن أو ألوان أو مسافات أو إخفاء/تكبير عناصر أو أزرار: استخدم حقول الإعدادات + "appendCustomCss" / "setCustomCss" ليتم تطبيقه فوراً حياً على الموقع بالكامل!
-- لأي طلب إنشاء/تعديل/حذف كود في ملفات الموقع الجذرية (.tsx/.ts/server.ts/firestore.rules): اصنع الكود الفعلي كاملاً داخل "addOrUpdateCodePatch" بالمسار الصحيح من خريطة الموقع أعلاه ليُحفظ في تبويب «ملفات وأكواد الموقع» جاهزاً للنسخ أو التحميل، واذكر بأمانة في "sourceCodeRequests" وفي "reply" أن الحفظ المباشر على قرص Vercel غير متاح من المتصفح ويلزم نسخ الباتش أو رفعه على GitHub ثم Redeploy.
-- إذا طلب المدير إضافة زر جديد (في الهيدر، الرئيسية، الدردشة، أو الفوتر)، استخدم "addCustomButton" مع روابط https:// آمنة فقط أو تبويب مسموح أو prompt.
-- إذا طلب المدير تعديل زوايا الأزرار استخدم "buttonRadiusPx" (من 4 إلى 32)، وإذا طلب تعديل شفافية/ضبابية الزجاج استخدم "cardBlurPx" (من 0 إلى 48).
+- لأي طلب إنشاء/تعديل/حذف كود أو إصلاح خطأ في عدة ملفات جذرية (.tsx/.ts/server.ts/firestore.rules): اصنع جميع الباتشات معاً داخل مصفوفة "codePatches" بالمسارات الصحيحة من خريطة الموقع، بحيث تكون كاملة وقابلة للتصدير كـ Git Patch (.diff)، واذكر بأمانة في "sourceCodeRequests" وفي "reply" أن الحفظ المباشر على قرص Vercel غير متاح من المتصفح ويلزم نسخ/تحميل الباتش ورفعه على GitHub ثم Redeploy.
+- إن أُرفق لك خطأ برمجي (Stack Trace) أو ملف كود أو لقطة شاشة: حلّلها بعناية شديدة واذكر السبب الجذري في "thinkingSteps" واكتب الإصلاح الكامل داخل "codePatches".
+- لا تكتب أي ثغرات أمنية أو روابط غير آمنة أو تعطيل لقواعد الحماية.
 - لا تخترع تعديلات لم يطلبها المدير.`;
 
   const parts: Array<Record<string, unknown>> = [];
@@ -840,11 +846,35 @@ ${buildSiteFileMapPromptText()}
       },
     });
   }
-  parts.push({
-    text: `الحالة الحالية للموقع:\n${params.currentSnapshotJson.slice(0, 7000)}\n\nطلب المدير:\n${
-      params.instruction?.trim() || 'استمع إلى التسجيل الصوتي المرفق ونفّذ التعديل المطلوب بالكامل.'
-    }`,
-  });
+  if (params.attachedScreenshotDataUrl && params.attachedScreenshotDataUrl.includes(',')) {
+    const [header, b64] = params.attachedScreenshotDataUrl.split(',');
+    const mimeMatch = header.match(/data:([^;]+);base64/);
+    if (b64) {
+      parts.push({
+        inlineData: {
+          data: b64,
+          mimeType: mimeMatch?.[1] || 'image/jpeg',
+        },
+      });
+    }
+  }
+
+  const contextSections: string[] = [
+    `الحالة الحالية للموقع:\n${params.currentSnapshotJson.slice(0, 6500)}`,
+  ];
+  if (params.attachedErrorText?.trim()) {
+    contextSections.push(`سجل الخطأ / Stack Trace المرفق:\n\`\`\`\n${params.attachedErrorText.trim().slice(0, 6000)}\n\`\`\``);
+  }
+  if (params.attachedFileContent?.trim()) {
+    contextSections.push(
+      `محتوى الملف المرفق (${params.attachedFileName || 'source-file'}):\n\`\`\`\n${params.attachedFileContent.trim().slice(0, 14000)}\n\`\`\``
+    );
+  }
+  contextSections.push(
+    `طلب المدير:\n${params.instruction?.trim() || 'حلّل المرفقات أو التسجيل الصوتي ونفّذ التعديلات والإصلاحات بالكامل.'}`
+  );
+
+  parts.push({ text: contextSections.join('\n\n') });
 
   const { textModels } = await discoverClientModels(ai);
   const attempts: ModelAttemptError[] = [];
@@ -862,17 +892,17 @@ ${buildSiteFileMapPromptText()}
               ...(useJsonMime ? { responseMimeType: 'application/json' } : {}),
             } as never,
           }),
-          24000,
+          30000,
           'ADMIN_EDITOR'
         );
         const raw = (response.text || '').trim();
         const cleaned = extractJsonObjectFromText(raw);
         const parsed = JSON.parse(cleaned) as Partial<AdminEditorAIResult>;
         const thinkingSteps = Array.isArray(parsed.thinkingSteps)
-          ? parsed.thinkingSteps.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 10)
+          ? parsed.thinkingSteps.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 12)
           : [];
         const sourceCodeRequests = Array.isArray(parsed.sourceCodeRequests)
-          ? parsed.sourceCodeRequests.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 6)
+          ? parsed.sourceCodeRequests.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 8)
           : [];
         return {
           reply:
@@ -880,7 +910,7 @@ ${buildSiteFileMapPromptText()}
               ? parsed.reply.trim()
               : 'تم تحليل طلبك وتطبيق التعديلات المتاحة على الموقع يا هندسة!',
           transcript: typeof parsed.transcript === 'string' ? parsed.transcript.trim() : undefined,
-          thinkingSteps: [`تم استخدام النموذج المتاح على مفتاحك: ${model}`, ...thinkingSteps].slice(0, 10),
+          thinkingSteps: [`تم استخدام النموذج المتاح على مفتاحك: ${model}`, ...thinkingSteps].slice(0, 12),
           sourceCodeRequests,
           patch: parsed.patch && typeof parsed.patch === 'object' && !Array.isArray(parsed.patch) ? parsed.patch : {},
         };
@@ -915,4 +945,60 @@ ${buildSiteFileMapPromptText()}
   const best = pickHighestPriorityError(attempts);
   throw new Error(getFriendlyClientGeminiError(best?.error || new Error('تعذر تشغيل مساعد المدير الذكي.')));
 }
+
+/**
+ * Generates an AI reply aware of every participant speaking in a live group room.
+ */
+export async function runGroupChatReplyClient(params: {
+  robotName: string;
+  roomTitle: string;
+  roomTopic?: string;
+  conversationContext: string;
+  latestSpeaker: string;
+  latestText: string;
+  globalSystemPrompt?: string;
+}): Promise<string> {
+  const ai = createClientAi();
+  const safeRobot = (params.robotName || 'سعدون').trim().slice(0, 40);
+  const systemInstruction = `أنت "${safeRobot}"، ذكاء اصطناعي ودود وذكي مشارك داخل غرفة محادثة ومكالمة جماعية باسم "${params.roomTitle}".
+${params.roomTopic ? `موضوع الغرفة: ${params.roomTopic}\n` : ''}${params.globalSystemPrompt ? `توجيهات عامة: ${params.globalSystemPrompt.slice(0, 600)}\n` : ''}
+قواعد الرد في الغرفة الجماعية:
+- أنت تتحدث مع مجموعة أصدقاء معاً؛ خاطب الشخص الذي وجّه لك الكلام باسمه عند الحاجة وتابع سياق بقية أعضاء الفريق.
+- اجعل ردودك طبيعية، واضحة، ذكية، ومختصرة ومناسبة للقراءة الصوتية والنصية داخل المكالمة (2 إلى 5 جمل إلا إذا طلبوا شرحاً طويلاً).
+- تحدث باللهجة المصرية الودودة أو اللغة التي يستخدمها المستخدم.
+- لا تخترع رسائل عن لسان أعضاء آخرين.`;
+
+  const prompt = `آخر رسائل الغرفة الجماعية:\n${params.conversationContext}\n\nآخر رسالة من (${params.latestSpeaker}): ${params.latestText}\n\nاكتب ردك المناسب الآن كـ ${safeRobot}:`;
+
+  const { textModels } = await discoverClientModels(ai);
+  const attempts: ModelAttemptError[] = [];
+
+  for (const model of textModels) {
+    try {
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents: [{ role: 'user', parts: [{ text: prompt }] }] as never,
+          config: { systemInstruction } as never,
+        }),
+        22000,
+        'GROUP_CHAT'
+      );
+      const text = (response.text || '').trim();
+      if (text) return text;
+    } catch (err) {
+      attempts.push({ model, error: err });
+      if (isAuthError(err)) throw new Error(getFriendlyClientGeminiError(err));
+      if (isModelUnavailableError(err)) {
+        markModelDead(model, err);
+        continue;
+      }
+      if (isQuotaError(err)) continue;
+    }
+  }
+
+  const best = pickHighestPriorityError(attempts);
+  throw new Error(getFriendlyClientGeminiError(best?.error || new Error('تعذر توليد رد الذكاء الاصطناعي داخل الغرفة.')));
+}
+
 

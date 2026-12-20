@@ -175,6 +175,74 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "action", "targetUid", "targetName", "adminUid", "adminEmail", "summary", "createdAt"]
+    },
+    "GroupRoom": {
+      "title": "GroupRoom",
+      "description": "Real-time group chat and WebRTC voice room joined via an 8-digit code.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 8 },
+        "title": { "type": "string", "maxLength": 80 },
+        "topic": { "type": "string", "maxLength": 300 },
+        "robotName": { "type": "string", "maxLength": 40 },
+        "hostUid": { "type": "string", "maxLength": 128 },
+        "hostName": { "type": "string", "maxLength": 80 },
+        "memberIds": { "type": "array", "maxItems": 16 },
+        "autoAi": { "type": "boolean" },
+        "isLocked": { "type": "boolean" },
+        "pinnedNote": { "type": "string", "maxLength": 4000 },
+        "lastAiSpeechId": { "type": "string", "maxLength": 64 },
+        "lastAiSpeechText": { "type": "string", "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "title", "topic", "robotName", "hostUid", "hostName", "memberIds", "autoAi", "isLocked", "pinnedNote", "createdAt", "updatedAt"]
+    },
+    "GroupRoomParticipant": {
+      "title": "GroupRoomParticipant",
+      "description": "Live presence and voice call status for a participant inside a group room.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "photoURL": { "type": "string", "maxLength": 200000 },
+        "inCall": { "type": "boolean" },
+        "isMuted": { "type": "boolean" },
+        "handRaised": { "type": "boolean" },
+        "isSpeaking": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "photoURL", "inCall", "isMuted", "handRaised", "isSpeaking", "updatedAt"]
+    },
+    "GroupRoomMessage": {
+      "title": "GroupRoomMessage",
+      "description": "Immutable message inside a live group room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 80 },
+        "senderPhoto": { "type": "string", "maxLength": 200000 },
+        "role": { "type": "string", "enum": ["user", "assistant", "system"] },
+        "text": { "type": "string", "maxLength": 8000 },
+        "triggeredBy": { "type": "string", "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderUid", "senderName", "senderPhoto", "role", "text", "createdAt"]
+    },
+    "GroupRoomSignal": {
+      "title": "GroupRoomSignal",
+      "description": "Ephemeral WebRTC SDP/ICE signaling message between two members of a group room.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "fromUid": { "type": "string", "maxLength": 128 },
+        "toUid": { "type": "string", "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["offer", "answer", "ice"] },
+        "payload": { "type": "string", "maxLength": 12000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fromUid", "toUid", "kind", "payload", "createdAt"]
     }
   },
   "firestore": {
@@ -182,6 +250,10 @@
     "/usernames/{username}": { "schema": { "$ref": "UsernameMapping" } },
     "/rechargeRequests/{requestId}": { "schema": { "$ref": "RechargeRequest" } },
     "/auditLogs/{logId}": { "schema": { "$ref": "AuditLog" } },
+    "/groupRooms/{roomCode}": { "schema": { "$ref": "GroupRoom" } },
+    "/groupRooms/{roomCode}/participants/{memberUid}": { "schema": { "$ref": "GroupRoomParticipant" } },
+    "/groupRooms/{roomCode}/messages/{msgId}": { "schema": { "$ref": "GroupRoomMessage" } },
+    "/groupRooms/{roomCode}/signals/{signalId}": { "schema": { "$ref": "GroupRoomSignal" } },
     "/users/{userId}/private/{docId}": { "schema": { "$ref": "PrivateProfile" } },
     "/users/{userId}/memories/{memoryId}": { "schema": { "$ref": "MemoryFact" } },
     "/users/{userId}/conversations/{convId}": { "schema": { "$ref": "Conversation" } },

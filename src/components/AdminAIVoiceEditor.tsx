@@ -29,6 +29,11 @@ import {
   FileCode2,
   Eye,
   EyeOff,
+  History,
+  Image as ImageIcon,
+  Bug,
+  Paperclip,
+  GitCompareArrows,
 } from 'lucide-react';
 import { doc, getDoc } from 'firebase/firestore';
 import type { GlobalRobotSettings } from '../types';
@@ -46,10 +51,54 @@ import {
 } from '../lib/geminiClient';
 import { safeReadApiJson } from '../lib/geminiHelpers';
 import {
+  buildGitPatchBundle,
   buildPatchExportBundle,
+  buildUnifiedDiff,
   sanitizeAdminCss,
   SITE_FILE_MAP,
 } from '../lib/siteCodeStudio';
+
+const SNAPSHOT_STORAGE_KEY = 'saadoun_admin_snapshots_v1';
+const MAX_SNAPSHOT_HISTORY = 5;
+
+interface AdminSnapshotItem {
+  id: string;
+  label: string;
+  at: number;
+  settings: GlobalRobotSettings;
+}
+
+function loadSnapshotHistory(): AdminSnapshotItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(SNAPSHOT_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is AdminSnapshotItem =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as AdminSnapshotItem).id === 'string' &&
+          typeof (item as AdminSnapshotItem).label === 'string' &&
+          typeof (item as AdminSnapshotItem).at === 'number' &&
+          Boolean((item as AdminSnapshotItem).settings)
+      )
+      .slice(0, MAX_SNAPSHOT_HISTORY);
+  } catch {
+    return [];
+  }
+}
+
+function persistSnapshotHistory(items: AdminSnapshotItem[]) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(SNAPSHOT_STORAGE_KEY, JSON.stringify(items.slice(0, MAX_SNAPSHOT_HISTORY)));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 interface ExecutionTraceItem {
   id: string;
@@ -130,7 +179,8 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
   const [isScanning, setIsScanning] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [voiceReplyEnabled, setVoiceReplyEnabled] = useState(true);
-  const [previousSnapshot, setPreviousSnapshot] = useState<GlobalRobotSettings | null>(null);
+  const [snapshots, setSnapshots] = useState<AdminSnapshotItem[]>(() => loadSnapshotHistory());
+  const [showHistoryDrawer, setShowHistoryDrawer] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [previewTab, setPreviewTab] = useState<'trace' | 'thinking' | 'health' | 'code'>('trace');
   const [lastThinkingSteps, setLastThinkingSteps] = useState<string[]>([]);
@@ -139,14 +189,101 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [cssDraft, setCssDraft] = useState('');
   const [fileFilter, setFileFilter] = useState('');
+  const [showErrorBox, setShowErrorBox] = useState(false);
+  const [attachedErrorText, setAttachedErrorText] = useState('');
+  const [attachedFileName, setAttachedFileName] = useState('');
+  const [attachedFileContent, setAttachedFileContent] = useState('');
+  const [attachedScreenshotDataUrl, setAttachedScreenshotDataUrl] = useState('');
+  const [diffModePatchIds, setDiffModePatchIds] = useState<Record<string, boolean>>({});
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
   const mediaStreamRef = useRef<MediaStream | null>(null);
   const recognitionRef = useRef<{ stop?: () => void } | null>(null);
+  const codeFileInputRef = useRef<HTMLInputElement | null>(null);
+  const screenshotInputRef = useRef<HTMLInputElement | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
 
   const overrides = parseSiteOverrides(globalSettings.siteConfigJson);
+
+  const pushSnapshot = useCallback((settingsToSave: GlobalRobotSettings, label: string) => {
+    const entry: AdminSnapshotItem = {
+      id: `snap_${Date.now().toString(36)}`,
+      label: label.slice(0, 64),
+      at: Date.now(),
+      settings: settingsToSave,
+    };
+    setSnapshots((prev) => {
+      const next = [entry, ...prev].slice(0, MAX_SNAPSHOT_HISTORY);
+      persistSnapshotHistory(next);
+      return next;
+    });
+  }, []);
+
+  const handleRestoreSnapshot = async (snap: AdminSnapshotItem) => {
+    if (isBusy) return;
+    await onSaveGlobalSettings(snap.settings);
+    const now = Date.now();
+    setShowHistoryDrawer(false);
+    setExecutionLog((prev) => [
+      { id: `restore_${now}`, label: `استعادة اللقطة: ${snap.label}`, status: 'success' as const, at: now },
+      ...prev,
+    ].slice(0, 40));
+    setEntries((prev) => [
+      ...prev,
+      {
+        id: `restore_${now}`,
+        role: 'ai',
+        text: `تم استعادة حالة الموقع المحفوظة: «${snap.label}» بنجاح.`,
+        at: now,
+      },
+    ]);
+  };
+
+  const handleAttachCodeFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 150_000) {
+      setStatusError('حجم الملف المرفق كبير جداً (الحد الأقصى 150 كيلوبايت لتحليل الكود بدقة).');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const content = typeof reader.result === 'string' ? reader.result : '';
+      setAttachedFileName(file.name);
+      setAttachedFileContent(content.slice(0, 14_000));
+      setStatusError(null);
+    };
+    reader.readAsText(file);
+  };
+
+  const handleAttachScreenshot = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const raw = typeof reader.result === 'string' ? reader.result : '';
+      if (!raw.startsWith('data:image/')) return;
+      const img = new Image();
+      img.onload = () => {
+        const maxSide = 1280;
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          setAttachedScreenshotDataUrl(canvas.toDataURL('image/jpeg', 0.8));
+          setStatusError(null);
+        }
+      };
+      img.src = raw;
+    };
+    reader.readAsDataURL(file);
+  };
 
   useEffect(() => {
     setCssDraft(overrides.customCss);
@@ -201,7 +338,7 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
   };
 
   const handleSaveCustomCss = async () => {
-    setPreviousSnapshot(globalSettings);
+    pushSnapshot(globalSettings, 'قبل تعديل CSS الحي');
     const clean = sanitizeAdminCss(cssDraft);
     const { nextSettings } = applyAdminSiteEditPatch(globalSettings, {
       setCustomCss: clean,
@@ -220,7 +357,7 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
   };
 
   const handleToggleCustomCss = async () => {
-    setPreviousSnapshot(globalSettings);
+    pushSnapshot(globalSettings, 'قبل تشغيل/إيقاف CSS الحي');
     const { nextSettings } = applyAdminSiteEditPatch(globalSettings, {
       toggleCustomCss: !overrides.customCssEnabled,
     });
@@ -228,7 +365,7 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
   };
 
   const handleDeleteCodePatch = async (idOrTitle: string) => {
-    setPreviousSnapshot(globalSettings);
+    pushSnapshot(globalSettings, 'قبل حذف باتش كود');
     const { nextSettings } = applyAdminSiteEditPatch(globalSettings, {
       removeCodePatchTitle: idOrTitle,
     });
@@ -294,7 +431,7 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
         detail: `تم اكتشاف ${issuesFound.length} مشكلة وإصلاحها تلقائياً: ${issuesFound.join(' · ')}`,
       });
       try {
-        setPreviousSnapshot(globalSettings);
+        pushSnapshot(globalSettings, 'قبل الإصلاح التلقائي');
         await onSaveGlobalSettings(repairedSettings);
         repairsApplied.forEach((rep, idx) => {
           newLogs.push({
@@ -340,15 +477,17 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
       });
     }
 
-    // 4. Firestore connectivity
+    // 4. Firestore connectivity + read latency
     try {
+      const t0 = performance.now();
       const snap = await getDoc(doc(db, 'settings', 'globalConfig'));
+      const latencyMs = Math.round(performance.now() - t0);
       checks.push({
         id: 'firestore',
-        name: 'قاعدة البيانات (Firestore)',
-        status: snap.exists() ? 'pass' : 'warn',
+        name: `قاعدة البيانات (Firestore · ${latencyMs}ms)`,
+        status: snap.exists() ? (latencyMs > 1800 ? 'warn' : 'pass') : 'warn',
         detail: snap.exists()
-          ? 'متصلة بنجاح وبيانات الموقع العامة محفوظة ومتزامنة.'
+          ? `متصلة بنجاح وزمن الاستجابة ${latencyMs}ms وبيانات الموقع محفوظة ومتزامنة.`
           : 'متصلة لكن مستند globalConfig لم يُحفظ بعد.',
       });
     } catch (err) {
@@ -360,7 +499,20 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
       });
     }
 
-    // 5. localStorage health
+    // 5. WebRTC / Microphone / Camera readiness for Voice & Group Calls
+    const hasRtc = typeof window !== 'undefined' && typeof RTCPeerConnection !== 'undefined';
+    const hasMedia = typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia);
+    checks.push({
+      id: 'webrtc_media',
+      name: 'جاهزية الصوت والمكالمات الجماعية (WebRTC)',
+      status: hasRtc && hasMedia ? 'pass' : 'warn',
+      detail:
+        hasRtc && hasMedia
+          ? 'المتصفح يدعم مكالمات الصوت الجماعية الفورية WebRTC والميكروفون/الكاميرا.'
+          : 'بعض واجهات WebRTC أو الميكروفون غير مدعومة في السياق الحالي (تأكد من HTTPS).',
+    });
+
+    // 6. localStorage health
     try {
       const testKey = '__saadoun_health__';
       localStorage.setItem(testKey, '1');
@@ -369,7 +521,7 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
         id: 'local_storage',
         name: 'التخزين المحلي للمتصفح',
         status: 'pass',
-        detail: 'يعمل بشكل سليم لحفظ التفضيلات والذاكرة المؤقتة.',
+        detail: 'يعمل بشكل سليم لحفظ التفضيلات ولقطات التراجع (5 خطوات).',
       });
     } catch {
       checks.push({
@@ -409,7 +561,7 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
       },
     ]);
     setIsScanning(false);
-  }, [globalSettings, isAdmin, isScanning, onSaveGlobalSettings]);
+  }, [globalSettings, isAdmin, isScanning, onSaveGlobalSettings, pushSnapshot]);
 
   const executeInstruction = useCallback(
     async (opts: { instruction?: string; audioBase64?: string; audioMimeType?: string; spoken?: boolean }) => {
@@ -489,6 +641,10 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
           instruction: opts.instruction,
           audioBase64: opts.audioBase64,
           audioMimeType: opts.audioMimeType,
+          attachedErrorText: attachedErrorText.trim() || undefined,
+          attachedFileName: attachedFileName || undefined,
+          attachedFileContent: attachedFileContent || undefined,
+          attachedScreenshotDataUrl: attachedScreenshotDataUrl || undefined,
           currentSnapshotJson: JSON.stringify(snapshot),
         });
 
@@ -510,7 +666,7 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
         const traceUpdates: ExecutionTraceItem[] = [];
 
         if (appliedChanges.length > 0) {
-          setPreviousSnapshot(globalSettings);
+          pushSnapshot(globalSettings, `قبل: ${(opts.instruction || 'أمر صوتي').slice(0, 42)}`);
           await onSaveGlobalSettings(nextSettings);
           appliedChanges.forEach((change, idx) => {
             traceUpdates.push({
@@ -588,12 +744,29 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
             at: Date.now(),
           },
         ]);
+        // Clear one-shot diagnostic attachments after successful processing
+        setAttachedErrorText('');
+        setAttachedFileName('');
+        setAttachedFileContent('');
+        setAttachedScreenshotDataUrl('');
+        setShowErrorBox(false);
       } finally {
         setIsBusy(false);
         setInterimTranscript('');
       }
     },
-    [globalSettings, isAdmin, onSaveGlobalSettings, overrides, voiceReplyEnabled]
+    [
+      attachedErrorText,
+      attachedFileContent,
+      attachedFileName,
+      attachedScreenshotDataUrl,
+      globalSettings,
+      isAdmin,
+      onSaveGlobalSettings,
+      overrides,
+      pushSnapshot,
+      voiceReplyEnabled,
+    ]
   );
 
   const handleToggleRecording = async () => {
@@ -694,13 +867,17 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
   };
 
   const handleUndo = async () => {
-    if (!previousSnapshot || isBusy) return;
-    const toRestore = previousSnapshot;
-    setPreviousSnapshot(null);
-    await onSaveGlobalSettings(toRestore);
+    const latest = snapshots[0];
+    if (!latest || isBusy) return;
+    setSnapshots((prev) => {
+      const next = prev.slice(1);
+      persistSnapshotHistory(next);
+      return next;
+    });
+    await onSaveGlobalSettings(latest.settings);
     const now = Date.now();
     setExecutionLog((prev) => [
-      { id: `undo_${now}`, label: 'تم التراجع واستعادة الحالة السابقة للموقع', status: 'success', at: now },
+      { id: `undo_${now}`, label: `تراجع واستعادة: ${latest.label}`, status: 'success', at: now },
       ...prev,
     ]);
     setEntries((prev) => [
@@ -708,7 +885,7 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
       {
         id: `undo_${now}`,
         role: 'ai',
-        text: 'تم التراجع عن آخر تعديل وإرجاع الحالة السابقة للموقع بنجاح.',
+        text: `تم التراجع عن آخر تعديل واستعادة الحالة «${latest.label}» بنجاح.`,
         at: now,
       },
     ]);
@@ -716,19 +893,19 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
 
   const handleQuickDeleteMemory = async (note: string) => {
     const { nextSettings } = applyAdminSiteEditPatch(globalSettings, { removeGlobalMemoryNote: note });
-    setPreviousSnapshot(globalSettings);
+    pushSnapshot(globalSettings, 'قبل حذف ملاحظة ذاكرة عامة');
     await onSaveGlobalSettings(nextSettings);
   };
 
   const handleQuickDeleteSection = async (title: string) => {
     const { nextSettings } = applyAdminSiteEditPatch(globalSettings, { removeCustomSectionTitle: title });
-    setPreviousSnapshot(globalSettings);
+    pushSnapshot(globalSettings, 'قبل حذف قسم مخصص');
     await onSaveGlobalSettings(nextSettings);
   };
 
   const handleQuickDeleteButton = async (label: string) => {
     const { nextSettings } = applyAdminSiteEditPatch(globalSettings, { removeCustomButtonLabel: label });
-    setPreviousSnapshot(globalSettings);
+    pushSnapshot(globalSettings, 'قبل حذف زر مخصص');
     await onSaveGlobalSettings(nextSettings);
   };
 
@@ -772,16 +949,31 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
               {isScanning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Wrench className="w-3.5 h-3.5" />}
               <span>فحص وإصلاح تلقائي</span>
             </button>
-            {previousSnapshot && (
-              <button
-                type="button"
-                onClick={() => void handleUndo()}
-                title="التراجع عن آخر تعديل"
-                className="glass-button rounded-xl px-2.5 py-1.5 text-[11px] font-bold text-amber-200 flex items-center gap-1 min-h-[34px]"
-              >
-                <Undo2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">تراجع</span>
-              </button>
+            {snapshots.length > 0 && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleUndo()}
+                  title="التراجع عن آخر تعديل"
+                  className="glass-button rounded-xl px-2.5 py-1.5 text-[11px] font-bold text-amber-200 flex items-center gap-1 min-h-[34px]"
+                >
+                  <Undo2 className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">تراجع</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowHistoryDrawer((v) => !v)}
+                  title="سجل لقطات الاستعادة (آخر 5 حالات)"
+                  className={`rounded-xl px-2.5 py-1.5 text-[11px] font-bold flex items-center gap-1 min-h-[34px] ${
+                    showHistoryDrawer
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'glass-button text-slate-200 hover:text-white'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  <span className="tabular-nums">{snapshots.length}</span>
+                </button>
+              </>
             )}
             <button
               type="button"
@@ -805,6 +997,47 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
             )}
           </div>
         </div>
+
+        {/* 5-Step Snapshot History Drawer */}
+        {showHistoryDrawer && snapshots.length > 0 && (
+          <div className="px-4 sm:px-5 py-3 border-b border-amber-400/25 bg-amber-500/[0.06] space-y-2">
+            <div className="flex items-center justify-between gap-2 text-xs font-bold text-amber-200">
+              <div className="flex items-center gap-1.5">
+                <History className="w-4 h-4" />
+                <span>سجل لقطات التراجع (آخر {MAX_SNAPSHOT_HISTORY} حالات محفوظة)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHistoryDrawer(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto">
+              {snapshots.map((snap) => (
+                <div
+                  key={snap.id}
+                  className="flex items-center justify-between gap-2 rounded-xl bg-slate-950/60 border border-white/10 px-2.5 py-1.5 text-[11px]"
+                >
+                  <div className="min-w-0">
+                    <p className="font-semibold text-slate-100 truncate">{snap.label}</p>
+                    <p className="text-[10px] text-slate-400 tabular-nums">
+                      {new Date(snap.at).toLocaleString('ar-EG', { hour: '2-digit', minute: '2-digit', day: 'numeric', month: 'short' })}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleRestoreSnapshot(snap)}
+                    className="shrink-0 rounded-lg bg-amber-400/20 text-amber-200 hover:bg-amber-400 hover:text-slate-950 px-2 py-1 text-[10px] font-bold transition-colors"
+                  >
+                    استعادة
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {/* Active Site Overrides Quick Chips */}
         {!compact &&
@@ -970,10 +1203,101 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
           <div ref={endRef} />
         </div>
 
+        {/* Diagnostic Attachment Toolbar (Error / Source File / Screenshot) */}
+        <div className="px-3 sm:px-4 pt-2.5 pb-1.5 border-t border-white/[0.08] bg-slate-950/40 space-y-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <input
+              ref={codeFileInputRef}
+              type="file"
+              accept=".ts,.tsx,.js,.jsx,.css,.json,.rules,.md,.txt"
+              className="hidden"
+              onChange={handleAttachCodeFile}
+            />
+            <input
+              ref={screenshotInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={handleAttachScreenshot}
+            />
+            <button
+              type="button"
+              onClick={() => setShowErrorBox((v) => !v)}
+              className={`rounded-xl px-2.5 py-1 text-[11px] font-bold flex items-center gap-1 transition-colors ${
+                showErrorBox || attachedErrorText
+                  ? 'bg-red-500/25 border border-red-400/40 text-red-100'
+                  : 'glass-button text-slate-300 hover:text-white'
+              }`}
+            >
+              <Bug className="w-3.5 h-3.5" />
+              <span>لصق خطأ</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => codeFileInputRef.current?.click()}
+              className={`rounded-xl px-2.5 py-1 text-[11px] font-bold flex items-center gap-1 transition-colors ${
+                attachedFileName
+                  ? 'bg-sky-500/25 border border-sky-400/40 text-sky-100'
+                  : 'glass-button text-slate-300 hover:text-white'
+              }`}
+            >
+              <Paperclip className="w-3.5 h-3.5" />
+              <span>إرفاق ملف كود</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => screenshotInputRef.current?.click()}
+              className={`rounded-xl px-2.5 py-1 text-[11px] font-bold flex items-center gap-1 transition-colors ${
+                attachedScreenshotDataUrl
+                  ? 'bg-emerald-500/25 border border-emerald-400/40 text-emerald-100'
+                  : 'glass-button text-slate-300 hover:text-white'
+              }`}
+            >
+              <ImageIcon className="w-3.5 h-3.5" />
+              <span>لقطة شاشة</span>
+            </button>
+
+            {attachedFileName && (
+              <span className="inline-flex items-center gap-1 rounded-lg bg-sky-500/15 border border-sky-400/30 px-2 py-0.5 text-[10px] text-sky-200 font-mono" dir="ltr">
+                {attachedFileName}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachedFileName('');
+                    setAttachedFileContent('');
+                  }}
+                  className="hover:text-white"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+            {attachedScreenshotDataUrl && (
+              <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/15 border border-emerald-400/30 px-2 py-0.5 text-[10px] text-emerald-200">
+                صورة مرفقة
+                <button type="button" onClick={() => setAttachedScreenshotDataUrl('')} className="hover:text-white">
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )}
+          </div>
+
+          {showErrorBox && (
+            <textarea
+              value={attachedErrorText}
+              onChange={(e) => setAttachedErrorText(e.target.value)}
+              dir="ltr"
+              rows={3}
+              placeholder="Paste console error, TypeScript error, or stack trace here..."
+              className="w-full rounded-xl bg-black/55 border border-red-400/30 p-2.5 text-[11px] font-mono text-red-100 placeholder:text-slate-500 focus:outline-none focus:border-red-400/70"
+            />
+          )}
+        </div>
+
         {/* Composer */}
         <form
           onSubmit={handleSubmitText}
-          className="p-3 sm:p-4 border-t border-white/[0.08] flex items-center gap-2 bg-slate-950/30"
+          className="px-3 pb-3 pt-1.5 sm:px-4 sm:pb-4 flex items-center gap-2 bg-slate-950/40"
         >
           <button
             type="button"
@@ -996,13 +1320,17 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
             value={input}
             onChange={(e) => setInput(e.target.value)}
             disabled={isBusy || isRecording}
-            placeholder="اشرح التعديل أو الخطأ المطلوب إصلاحه..."
+            placeholder="اشرح التعديل أو الخطأ (أو أرفق ملف كود/خطأ/صورة واضغط تنفيذ)..."
             className="flex-1 bg-white/[0.06] border border-white/[0.12] rounded-2xl px-4 py-2.5 text-xs sm:text-sm text-slate-100 placeholder:text-slate-400 min-h-[46px] focus:outline-none focus:border-sky-400/60"
           />
 
           <button
             type="submit"
-            disabled={isBusy || isRecording || !input.trim()}
+            disabled={
+              isBusy ||
+              isRecording ||
+              (!input.trim() && !attachedErrorText.trim() && !attachedFileContent.trim() && !attachedScreenshotDataUrl)
+            }
             className="shrink-0 rounded-2xl bg-sky-400 text-slate-950 font-bold px-4 min-h-[46px] flex items-center gap-1.5 text-xs hover:bg-sky-300 transition-colors disabled:opacity-40"
           >
             <Send className="w-4 h-4" />
@@ -1237,98 +1565,156 @@ export const AdminAIVoiceEditor: React.FC<AdminAIVoiceEditorProps> = ({
 
                 {/* Generated Root File Code Patches */}
                 <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <div className="flex items-center gap-1.5 text-xs font-bold text-amber-200">
                       <FileCode2 className="w-4 h-4 shrink-0" />
                       <span>باتشات ملفات المشروع ({overrides.codePatches.length})</span>
                     </div>
                     {(overrides.codePatches.length > 0 || overrides.customCss.trim()) && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          downloadTextFile(
-                            'saadoun-site-patches.md',
-                            buildPatchExportBundle(overrides.codePatches, overrides.customCss)
-                          )
-                        }
-                        className="glass-button rounded-lg px-2 py-1 text-[10px] font-bold text-slate-200 flex items-center gap-1 hover:text-white"
-                      >
-                        <Download className="w-3 h-3" />
-                        <span>تصدير الكل</span>
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadTextFile(
+                              'saadoun-site-patches.diff',
+                              buildGitPatchBundle(overrides.codePatches, overrides.customCss)
+                            )
+                          }
+                          className="rounded-lg bg-amber-400/20 border border-amber-400/35 px-2 py-1 text-[10px] font-bold text-amber-200 flex items-center gap-1 hover:bg-amber-400/30"
+                        >
+                          <GitCompareArrows className="w-3 h-3" />
+                          <span>تصدير .diff</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            downloadTextFile(
+                              'saadoun-site-patches.md',
+                              buildPatchExportBundle(overrides.codePatches, overrides.customCss)
+                            )
+                          }
+                          className="glass-button rounded-lg px-2 py-1 text-[10px] font-bold text-slate-200 flex items-center gap-1 hover:text-white"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>.md</span>
+                        </button>
+                      </div>
                     )}
                   </div>
 
                   {overrides.codePatches.length === 0 ? (
                     <p className="text-[11px] text-slate-400 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3">
-                      اطلب من المساعد الصوتي أو النصي تعديل أي ملف (مثلاً: «عدّل src/components/ChatPanel.tsx عشان يضيف...») وسيُنشئ الباتش الكامل هنا جاهزاً للنسخ أو التحميل.
+                      اطلب من المساعد الصوتي أو النصي تعديل أي ملف (أو عدة ملفات معاً) وسيُنشئ الباتشات الكاملة هنا جاهزة للمعاينة كـ Diff أو التصدير كملف <code className="text-amber-300">.diff</code>.
                     </p>
                   ) : (
-                    overrides.codePatches.map((patch) => (
-                      <div key={patch.id} className="rounded-2xl border border-amber-400/25 bg-slate-950/60 p-3 space-y-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span
-                                className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
-                                  patch.operation === 'add'
-                                    ? 'bg-emerald-500/20 text-emerald-200'
-                                    : patch.operation === 'remove'
-                                      ? 'bg-red-500/20 text-red-200'
-                                      : 'bg-amber-500/20 text-amber-200'
+                    overrides.codePatches.map((patch) => {
+                      const showDiff = Boolean(diffModePatchIds[patch.id]);
+                      const diffText = showDiff ? buildUnifiedDiff(patch) : '';
+                      return (
+                        <div key={patch.id} className="rounded-2xl border border-amber-400/25 bg-slate-950/60 p-3 space-y-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
+                                    patch.operation === 'add'
+                                      ? 'bg-emerald-500/20 text-emerald-200'
+                                      : patch.operation === 'remove'
+                                        ? 'bg-red-500/20 text-red-200'
+                                        : 'bg-amber-500/20 text-amber-200'
+                                  }`}
+                                >
+                                  {patch.operation === 'add' ? 'إضافة' : patch.operation === 'remove' ? 'حذف' : 'تعديل'}
+                                </span>
+                                <code className="text-[10px] text-sky-300 font-mono truncate" dir="ltr">
+                                  {patch.filePath}
+                                </code>
+                              </div>
+                              <p className="text-xs font-bold text-slate-100 mt-1">{patch.title}</p>
+                              {patch.description && (
+                                <p className="text-[11px] text-slate-400 leading-relaxed">{patch.description}</p>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDiffModePatchIds((prev) => ({ ...prev, [patch.id]: !prev[patch.id] }))
+                                }
+                                title={showDiff ? 'عرض الكود الخام' : 'عرض معاينة Diff'}
+                                className={`rounded-lg px-1.5 py-1 text-[10px] font-bold flex items-center gap-1 ${
+                                  showDiff
+                                    ? 'bg-amber-400 text-slate-950'
+                                    : 'glass-button text-slate-300 hover:text-white'
                                 }`}
                               >
-                                {patch.operation === 'add' ? 'إضافة' : patch.operation === 'remove' ? 'حذف' : 'تعديل'}
-                              </span>
-                              <code className="text-[10px] text-sky-300 font-mono truncate" dir="ltr">
-                                {patch.filePath}
-                              </code>
+                                <GitCompareArrows className="w-3 h-3" />
+                                <span>{showDiff ? 'كود' : 'Diff'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void copyBrief(patch.id, showDiff ? diffText : patch.code)}
+                                title={showDiff ? 'نسخ Diff' : 'نسخ الكود'}
+                                className="glass-button rounded-lg p-1.5 text-slate-300 hover:text-white"
+                              >
+                                {copiedId === patch.id ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  downloadTextFile(
+                                    showDiff
+                                      ? `${patch.filePath.split('/').pop() || patch.id}.diff`
+                                      : patch.filePath.split('/').pop() || `${patch.id}.${patch.language}`,
+                                    showDiff ? diffText : patch.code
+                                  )
+                                }
+                                title="تحميل الملف"
+                                className="glass-button rounded-lg p-1.5 text-slate-300 hover:text-white"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteCodePatch(patch.id)}
+                                title="حذف الباتش"
+                                className="glass-button rounded-lg p-1.5 text-slate-400 hover:text-red-300"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             </div>
-                            <p className="text-xs font-bold text-slate-100 mt-1">{patch.title}</p>
-                            {patch.description && (
-                              <p className="text-[11px] text-slate-400 leading-relaxed">{patch.description}</p>
-                            )}
                           </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => void copyBrief(patch.id, patch.code)}
-                              title="نسخ الكود"
-                              className="glass-button rounded-lg p-1.5 text-slate-300 hover:text-white"
+                          {showDiff ? (
+                            <pre
+                              dir="ltr"
+                              className="max-h-48 overflow-auto rounded-xl bg-black/60 border border-white/[0.08] p-2.5 text-[10.5px] font-mono leading-relaxed"
                             >
-                              {copiedId === patch.id ? <Check className="w-3.5 h-3.5 text-emerald-300" /> : <Copy className="w-3.5 h-3.5" />}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                downloadTextFile(
-                                  patch.filePath.split('/').pop() || `${patch.id}.${patch.language}`,
-                                  patch.code
-                                )
-                              }
-                              title="تحميل الملف"
-                              className="glass-button rounded-lg p-1.5 text-slate-300 hover:text-white"
+                              {diffText.split('\n').map((line, i) => {
+                                const cls = line.startsWith('+') && !line.startsWith('+++')
+                                  ? 'text-emerald-300 bg-emerald-500/10 block'
+                                  : line.startsWith('-') && !line.startsWith('---')
+                                    ? 'text-red-300 bg-red-500/10 block'
+                                    : line.startsWith('@@') || line.startsWith('diff ')
+                                      ? 'text-sky-300 font-semibold block'
+                                      : 'text-slate-300 block';
+                                return (
+                                  <span key={i} className={cls}>
+                                    {line}
+                                  </span>
+                                );
+                              })}
+                            </pre>
+                          ) : (
+                            <pre
+                              dir="ltr"
+                              className="max-h-40 overflow-auto rounded-xl bg-black/50 border border-white/[0.08] p-2.5 text-[10.5px] font-mono text-slate-200 leading-relaxed"
                             >
-                              <Download className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleDeleteCodePatch(patch.id)}
-                              title="حذف الباتش"
-                              className="glass-button rounded-lg p-1.5 text-slate-400 hover:text-red-300"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
+                              <code>{patch.code}</code>
+                            </pre>
+                          )}
                         </div>
-                        <pre
-                          dir="ltr"
-                          className="max-h-40 overflow-auto rounded-xl bg-black/50 border border-white/[0.08] p-2.5 text-[10.5px] font-mono text-slate-200 leading-relaxed"
-                        >
-                          <code>{patch.code}</code>
-                        </pre>
-                      </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
 
