@@ -9,7 +9,8 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const ADMIN_EMAIL = 'ahmedhamamm1000@gmail.com';
+export const ADMIN_USERNAME = 'ahmed';
+export const ADMIN_AUTH_EMAIL = `${ADMIN_USERNAME}@user.saadoun.local`;
 
 export enum OperationType {
   CREATE = 'create',

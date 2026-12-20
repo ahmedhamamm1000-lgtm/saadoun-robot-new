@@ -31,7 +31,6 @@ import {
 import {
   onAuthStateChanged,
   onIdTokenChanged,
-  sendEmailVerification,
   signInWithPopup,
   signOut,
   updateProfile,
@@ -54,7 +53,6 @@ import {
   where,
 } from 'firebase/firestore';
 import {
-  ADMIN_EMAIL,
   auth,
   db,
   googleProvider,
@@ -63,7 +61,6 @@ import {
 import {
   inspectLinkedProviders,
   isSyntheticLocalEmail,
-  isUnverifiedAdminEmailAccount,
   isValidUsername,
 } from './lib/accountLinking';
 import {
@@ -363,29 +360,15 @@ export default function App() {
   const [authVersion, setAuthVersion] = useState(0);
   const [authReady, setAuthReady] = useState(false);
   const [isListedAdmin, setIsListedAdmin] = useState(false);
-  const [adminVerifyNotice, setAdminVerifyNotice] = useState<string | null>(null);
+  const [primaryOwnerUid, setPrimaryOwnerUid] = useState<string>('');
   const activeAuthUser = auth.currentUser && user && auth.currentUser.uid === user.uid ? auth.currentUser : user;
-  const resolvedAuthEmail = useMemo(() => {
-    void authVersion;
-    if (!activeAuthUser) return '';
-    return inspectLinkedProviders(activeAuthUser.providerData, activeAuthUser.email).email || '';
-  }, [activeAuthUser, authVersion]);
   const isAdmin = useMemo(() => {
     void authVersion;
     return Boolean(
       activeAuthUser &&
-        ((resolvedAuthEmail.toLowerCase() === ADMIN_EMAIL.toLowerCase() && activeAuthUser.emailVerified) ||
-          isListedAdmin)
+        ((primaryOwnerUid && activeAuthUser.uid === primaryOwnerUid) || isListedAdmin)
     );
-  }, [activeAuthUser, authVersion, isListedAdmin, resolvedAuthEmail]);
-  const isDuplicateUnverifiedAdmin = useMemo(() => {
-    void authVersion;
-    return Boolean(
-      activeAuthUser &&
-        !isListedAdmin &&
-        isUnverifiedAdminEmailAccount(resolvedAuthEmail, activeAuthUser.emailVerified, ADMIN_EMAIL)
-    );
-  }, [activeAuthUser, authVersion, isListedAdmin, resolvedAuthEmail]);
+  }, [activeAuthUser, authVersion, isListedAdmin, primaryOwnerUid]);
 
   // User profile & credit state
   const [userPlan, setUserPlan] = useState<UserProfileRecord['plan']>('free');
@@ -1034,6 +1017,7 @@ export default function App() {
       setAuthReady(true);
       if (!fbUser) {
         setIsListedAdmin(false);
+        setPrimaryOwnerUid('');
         setUserPlan('free');
         setUserDailyLimitOverride(null);
         setUserDailyUsed(0);
@@ -1134,40 +1118,38 @@ export default function App() {
           }));
         }
 
-        const resolvedRealEmail = (
-          inspectLinkedProviders(fbUser.providerData, fbUser.email).email || ''
-        )
-          .trim()
-          .toLowerCase();
+        const providerInfo = inspectLinkedProviders(fbUser.providerData, fbUser.email);
+        const resolvedRealEmail = (providerInfo.email || '').trim().toLowerCase();
+        const usernameLookupEmail = (providerInfo.passwordEmail || resolvedRealEmail).trim().toLowerCase();
         if (resolvedRealEmail && !isSyntheticLocalEmail(resolvedRealEmail)) {
           await setDoc(
             doc(db, 'users', fbUser.uid, 'private', 'profile'),
             { ownerId: fbUser.uid, email: resolvedRealEmail, updatedAt: serverTimestamp() },
             { merge: true }
           );
-          // Auto-heal /usernames/{username}.email so Google, Email+Password, and @username stay bound to this exact UID
-          const existingProfileUsername = snap.exists()
-            ? String((snap.data() as Partial<UserProfileRecord>).username || '').trim().toLowerCase()
-            : '';
-          if (existingProfileUsername && isValidUsername(existingProfileUsername)) {
-            try {
-              const uRef = doc(db, 'usernames', existingProfileUsername);
-              const uSnap = await getDoc(uRef);
-              if (!uSnap.exists()) {
-                await setDoc(uRef, {
-                  uid: fbUser.uid,
-                  email: resolvedRealEmail,
-                  createdAt: serverTimestamp(),
-                });
-              } else if (
-                uSnap.data().uid === fbUser.uid &&
-                String(uSnap.data().email || '').trim().toLowerCase() !== resolvedRealEmail
-              ) {
-                await updateDoc(uRef, { email: resolvedRealEmail });
-              }
-            } catch {
-              // non-fatal username sync error
+        }
+        // Auto-heal /usernames/{username}.email preserving the password-provider email so linking Google never breaks username login
+        const existingProfileUsername = snap.exists()
+          ? String((snap.data() as Partial<UserProfileRecord>).username || '').trim().toLowerCase()
+          : '';
+        if (existingProfileUsername && isValidUsername(existingProfileUsername) && usernameLookupEmail) {
+          try {
+            const uRef = doc(db, 'usernames', existingProfileUsername);
+            const uSnap = await getDoc(uRef);
+            if (!uSnap.exists()) {
+              await setDoc(uRef, {
+                uid: fbUser.uid,
+                email: usernameLookupEmail,
+                createdAt: serverTimestamp(),
+              });
+            } else if (
+              uSnap.data().uid === fbUser.uid &&
+              String(uSnap.data().email || '').trim().toLowerCase() !== usernameLookupEmail
+            ) {
+              await updateDoc(uRef, { email: usernameLookupEmail });
             }
+          } catch {
+            // non-fatal username sync error
           }
         }
 
@@ -1284,10 +1266,11 @@ export default function App() {
     return unsubToken;
   }, []);
 
-  // Listen in real time to /admins/{uid} so promoting or demoting a user takes effect instantly
+  // Listen in real time to /admins/{uid} and /ownerLock/primary so owner/admin status syncs instantaneously
   useEffect(() => {
     if (!user?.uid) {
       setIsListedAdmin(false);
+      setPrimaryOwnerUid('');
       return;
     }
     const unsubAdmin = onSnapshot(
@@ -1300,7 +1283,20 @@ export default function App() {
         setIsListedAdmin(false);
       }
     );
-    return unsubAdmin;
+    const unsubOwner = onSnapshot(
+      doc(db, 'ownerLock', 'primary'),
+      (snap) => {
+        setPrimaryOwnerUid(snap.exists() && typeof snap.data().ownerUid === 'string' ? String(snap.data().ownerUid) : '');
+        setAuthVersion((v) => v + 1);
+      },
+      () => {
+        setPrimaryOwnerUid('');
+      }
+    );
+    return () => {
+      unsubAdmin();
+      unsubOwner();
+    };
   }, [user?.uid]);
 
   const loadConversationMessages = useCallback(
@@ -3155,77 +3151,7 @@ export default function App() {
           </div>
         )}
 
-        {!isFullscreen && isDuplicateUnverifiedAdmin && (
-          <div className="bg-amber-500/20 border-b border-amber-400/40 px-4 py-2.5 flex flex-wrap items-center justify-center gap-2 text-xs text-amber-100">
-            <span className="font-bold text-center">
-              هذا الحساب ({ADMIN_EMAIL}) غير موثّق بعد؛ لتفعيل صلاحية الأدمن بالكامل ادخل عبر Google الموثّق أو أكّد بريدك الإلكتروني ثم اضغط تحديث الصلاحية.
-            </span>
-            <button
-              type="button"
-              onClick={() => {
-                void (async () => {
-                  try {
-                    await signOut(auth);
-                    await signInWithPopup(auth, googleProvider);
-                  } catch {
-                    setAuthModalOpen(true);
-                  }
-                })();
-              }}
-              className="rounded-xl bg-amber-300 text-slate-950 font-extrabold px-3 py-1 text-[11px] hover:bg-amber-200 transition-colors"
-            >
-              الدخول بحساب Google
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void (async () => {
-                  if (!auth.currentUser) return;
-                  try {
-                    await sendEmailVerification(auth.currentUser);
-                    setAdminVerifyNotice('تم إرسال رابط التأكيد إلى بريدك الإلكتروني. بعد الضغط عليه اضغط «تحديث الصلاحية».');
-                  } catch {
-                    setAdminVerifyNotice('تعذر إرسال رابط التأكيد الآن. جرّب الدخول مباشرة بحساب Google.');
-                  }
-                })();
-              }}
-              className="rounded-xl bg-white/15 border border-amber-300/40 text-amber-50 font-bold px-3 py-1 text-[11px] hover:bg-white/25 transition-colors"
-            >
-              إرسال رابط التأكيد
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                void (async () => {
-                  if (!auth.currentUser) return;
-                  try {
-                    await auth.currentUser.reload();
-                    await auth.currentUser.getIdToken(true);
-                    setUser(auth.currentUser);
-                    setAuthVersion((v) => v + 1);
-                    const adminDoc = await getDoc(doc(db, 'admins', auth.currentUser.uid));
-                    setIsListedAdmin(adminDoc.exists());
-                    setAdminVerifyNotice(
-                      auth.currentUser.emailVerified || adminDoc.exists()
-                        ? 'تم تفعيل صلاحية الأدمن بنجاح!'
-                        : 'البريد ما زال غير موثّق — افتح رسالة التأكيد في بريدك أو ادخل بـ Google.'
-                    );
-                  } catch {
-                    setAdminVerifyNotice('تعذر تحديث الصلاحية الآن.');
-                  }
-                })();
-              }}
-              className="rounded-xl bg-emerald-400/25 border border-emerald-300/40 text-emerald-100 font-bold px-3 py-1 text-[11px] hover:bg-emerald-400/35 transition-colors"
-            >
-              تحديث الصلاحية
-            </button>
-            {adminVerifyNotice && (
-              <span className="w-full text-center text-[11px] text-amber-200 font-semibold">
-                {adminVerifyNotice}
-              </span>
-            )}
-          </div>
-        )}
+
 
         {!isFullscreen && !isCurrentUserBanned && userAdminNotice && dismissedNotice !== userAdminNotice && (
           <div className="bg-amber-500/15 border-b border-amber-400/30 px-4 py-2.5 flex items-center justify-center gap-2.5 text-xs text-amber-100">

@@ -2,6 +2,7 @@ export interface LinkedAuthStatus {
   hasGoogle: boolean;
   hasPassword: boolean;
   email: string;
+  passwordEmail: string;
   isSyntheticEmail: boolean;
 }
 
@@ -29,8 +30,8 @@ export function getSyntheticEmailForUsername(cleanUsername: string): string {
 }
 
 /**
- * Determines which Firebase Auth providers are linked to the current user
- * and whether they have a real email (e.g. Gmail) vs synthetic username email.
+ * Determines which Firebase Auth providers are linked to the current user,
+ * separating the preferred display/real email from the exact email bound to the password provider.
  */
 export function inspectLinkedProviders(
   providerData: Array<{ providerId?: string | null; email?: string | null }> | null | undefined,
@@ -42,6 +43,8 @@ export function inspectLinkedProviders(
   );
   const googleEmail =
     list.find((p) => String(p?.providerId || '').toLowerCase() === 'google.com' && p?.email)?.email || '';
+  const passwordProviderEmail =
+    list.find((p) => String(p?.providerId || '').toLowerCase() === 'password' && p?.email)?.email || '';
   const anyProviderEmail = list.find((p) => p?.email)?.email || '';
   const rawEmail = (email || '').trim();
   const preferredEmail =
@@ -52,21 +55,9 @@ export function inspectLinkedProviders(
     hasGoogle: ids.has('google.com'),
     hasPassword: ids.has('password'),
     email: preferredEmail,
+    passwordEmail: (passwordProviderEmail || (ids.has('password') ? rawEmail : '')).trim().toLowerCase(),
     isSyntheticEmail: isSyntheticLocalEmail(preferredEmail),
   };
-}
-
-/**
- * Detects when a user signed into a separate unverified email/password account
- * that shares the owner/admin email address instead of the verified Google account.
- */
-export function isUnverifiedAdminEmailAccount(
-  email: string | null | undefined,
-  emailVerified: boolean | null | undefined,
-  adminEmail: string
-): boolean {
-  if (!email || !adminEmail) return false;
-  return email.trim().toLowerCase() === adminEmail.trim().toLowerCase() && !emailVerified;
 }
 
 /**

@@ -29,13 +29,12 @@ import {
 } from 'firebase/auth';
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { RobotCustomization } from '../types';
-import { ADMIN_EMAIL, auth, db, googleProvider } from '../lib/firebase';
+import { ADMIN_USERNAME, auth, db, googleProvider } from '../lib/firebase';
 import {
   getArabicAccountLinkError,
   getSyntheticEmailForUsername,
   inspectLinkedProviders,
   isSyntheticLocalEmail,
-  isUnverifiedAdminEmailAccount,
   isValidUsername,
   sanitizeUsernameInput,
 } from '../lib/accountLinking';
@@ -152,19 +151,13 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
 
   const activeAuthUser = auth.currentUser && user && auth.currentUser.uid === user.uid ? auth.currentUser : user;
   const providerStatus = inspectLinkedProviders(activeAuthUser?.providerData, activeAuthUser?.email || userEmail);
+  const passwordAuthEmail = (providerStatus.passwordEmail || providerStatus.email || '').trim().toLowerCase();
   const canLinkPassword = Boolean(activeAuthUser && providerStatus.email && !providerStatus.hasPassword);
-  const isDuplicateAdminWarning = isUnverifiedAdminEmailAccount(
-    activeAuthUser?.email || providerStatus.email,
-    activeAuthUser?.emailVerified,
-    ADMIN_EMAIL
-  );
 
   const syncUsernameAndPrivateProfile = async (freshUser: User, explicitUsername?: string) => {
-    const cleanRealEmail = (
-      inspectLinkedProviders(freshUser.providerData, freshUser.email || userEmail).email || ''
-    )
-      .trim()
-      .toLowerCase();
+    const status = inspectLinkedProviders(freshUser.providerData, freshUser.email || userEmail);
+    const cleanRealEmail = (status.email || '').trim().toLowerCase();
+    const usernameLookupEmail = (status.passwordEmail || cleanRealEmail).trim().toLowerCase();
     if (cleanRealEmail && !isSyntheticLocalEmail(cleanRealEmail)) {
       await setDoc(
         doc(db, 'users', freshUser.uid, 'private', 'profile'),
@@ -173,18 +166,18 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
       ).catch(() => undefined);
     }
     const targetUsername = (explicitUsername ?? currentUsername ?? '').trim().toLowerCase();
-    if (targetUsername && isValidUsername(targetUsername) && cleanRealEmail) {
+    if (targetUsername && isValidUsername(targetUsername) && usernameLookupEmail) {
       try {
         const uRef = doc(db, 'usernames', targetUsername);
         const uSnap = await getDoc(uRef);
         if (!uSnap.exists()) {
           await setDoc(uRef, {
             uid: freshUser.uid,
-            email: cleanRealEmail,
+            email: usernameLookupEmail,
             createdAt: serverTimestamp(),
           });
-        } else if (uSnap.data().uid === freshUser.uid && String(uSnap.data().email || '').trim().toLowerCase() !== cleanRealEmail) {
-          await updateDoc(uRef, { email: cleanRealEmail });
+        } else if (uSnap.data().uid === freshUser.uid && String(uSnap.data().email || '').trim().toLowerCase() !== usernameLookupEmail) {
+          await updateDoc(uRef, { email: usernameLookupEmail });
         }
       } catch {
         // non-fatal sync error
@@ -237,12 +230,16 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
       return;
     }
 
+    if (cleanUser === ADMIN_USERNAME && !isAdmin) {
+      setAuthError('اسم المستخدم @ahmed محجوز لحساب المالك الأساسي.');
+      return;
+    }
+
     setAuthBusy('username');
     try {
       const targetUser = activeAuthUser || user;
-      // Preserve real verified email (critical for admin role retention and unified login!)
-      const realEmail = (providerStatus.email || targetUser.email || userEmail || '').trim().toLowerCase();
-      const targetEmail = realEmail || getSyntheticEmailForUsername(cleanUser);
+      // Preserve exact password-provider email so username+password login keeps working even after linking Google
+      const targetEmail = passwordAuthEmail || getSyntheticEmailForUsername(cleanUser);
       const targetRef = doc(db, 'usernames', cleanUser);
       const existingSnap = await getDoc(targetRef);
       if (existingSnap.exists() && existingSnap.data().uid !== targetUser.uid) {
@@ -314,7 +311,7 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
 
     setAuthBusy('password');
     try {
-      const targetEmail = providerStatus.email.trim().toLowerCase();
+      const targetEmail = passwordAuthEmail;
       let freshUser: User = targetUser;
       if (!providerStatus.hasPassword) {
         // Link Email+Password strictly to the exact same Google Firebase UID
@@ -582,14 +579,9 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
                   </span>
                 )}
               </div>
-              {isDuplicateAdminWarning && (
-                <div className="rounded-xl bg-amber-500/15 border border-amber-400/35 px-3 py-2 text-[11px] text-amber-100 leading-relaxed">
-                  تنبيه مهم: هذا الحساب هو حساب بريد/كلمة مرور <strong>منفصل وغير موثّق</strong> بنفس بريد المدير ({ADMIN_EMAIL}). لاستعادة حساب المدير بالكامل سجّل خروجاً ثم ادخل عبر <strong>Google</strong> الأصلي، وبعدها اربط كلمة المرور واسم المستخدم من هنا.
-                </div>
-              )}
               {isAdmin && (
                 <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/30 px-3 py-2 text-[11px] text-emerald-200 leading-relaxed">
-                  حساب مدير نظام نشط: ربط اسم المستخدم وكلمة المرور من هنا يربطهما بنفس حسابك وبنفس UID وبنفس بريد Google الموثّق، فتبقى صلاحية لوحة الإدارة كاملة عند الدخول بأي طريقة.
+                  حساب مدير نظام نشط: صلاحيتك مربوطة بمعرّف حسابك الدائم (UID) وليست مقيدة بأي إيميل محدد. يمكنك تغيير كلمة المرور أو ربط أي حساب Google هنا وستبقى كامل صلاحيات الإدارة محفوظة.
                 </div>
               )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">

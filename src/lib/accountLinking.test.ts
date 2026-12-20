@@ -5,7 +5,6 @@ import {
   getSyntheticEmailForUsername,
   inspectLinkedProviders,
   isSyntheticLocalEmail,
-  isUnverifiedAdminEmailAccount,
   isValidUsername,
   sanitizeUsernameInput,
 } from './accountLinking';
@@ -17,11 +16,12 @@ test('sanitizeUsernameInput normalizes and strips disallowed characters', () => 
   assert.equal(isValidUsername('ahmed_99'), true);
 });
 
-test('inspectLinkedProviders accurately detects Google and password linking and prefers real email', () => {
+test('inspectLinkedProviders accurately detects Google and password linking and preserves passwordEmail', () => {
   const googleOnly = inspectLinkedProviders([{ providerId: 'google.com', email: 'ahmed@gmail.com' }], 'ahmed@gmail.com');
   assert.equal(googleOnly.hasGoogle, true);
   assert.equal(googleOnly.hasPassword, false);
   assert.equal(googleOnly.isSyntheticEmail, false);
+  assert.equal(googleOnly.passwordEmail, '');
 
   const both = inspectLinkedProviders(
     [{ providerId: 'google.com', email: 'ahmed@gmail.com' }, { providerId: 'password', email: 'ahmed@gmail.com' }],
@@ -29,13 +29,18 @@ test('inspectLinkedProviders accurately detects Google and password linking and 
   );
   assert.equal(both.hasGoogle, true);
   assert.equal(both.hasPassword, true);
+  assert.equal(both.passwordEmail, 'ahmed@gmail.com');
 
-  const syntheticWithGoogle = inspectLinkedProviders(
-    [{ providerId: 'password' }, { providerId: 'google.com', email: 'owner@gmail.com' }],
-    getSyntheticEmailForUsername('bolt_user')
+  const ownerWithLinkedGoogle = inspectLinkedProviders(
+    [
+      { providerId: 'password', email: 'ahmed@user.saadoun.local' },
+      { providerId: 'google.com', email: 'any_google@gmail.com' },
+    ],
+    'ahmed@user.saadoun.local'
   );
-  assert.equal(syntheticWithGoogle.email, 'owner@gmail.com');
-  assert.equal(syntheticWithGoogle.isSyntheticEmail, false);
+  assert.equal(ownerWithLinkedGoogle.email, 'any_google@gmail.com');
+  assert.equal(ownerWithLinkedGoogle.passwordEmail, 'ahmed@user.saadoun.local');
+  assert.equal(ownerWithLinkedGoogle.isSyntheticEmail, false);
 
   const synthetic = inspectLinkedProviders(
     [{ providerId: 'password' }],
@@ -44,6 +49,7 @@ test('inspectLinkedProviders accurately detects Google and password linking and 
   assert.equal(synthetic.hasGoogle, false);
   assert.equal(synthetic.hasPassword, true);
   assert.equal(isSyntheticLocalEmail(synthetic.email), true);
+  assert.equal(synthetic.passwordEmail, 'bolt_user@user.saadoun.local');
 });
 
 test('classifyLoginIdentifier distinguishes email, @username, username, and invalid input', () => {
@@ -62,11 +68,4 @@ test('classifyLoginIdentifier distinguishes email, @username, username, and inva
   assert.equal(classifyLoginIdentifier('a').kind, 'invalid');
   assert.equal(classifyLoginIdentifier('@a').kind, 'invalid');
   assert.equal(classifyLoginIdentifier('bad@email').kind, 'invalid');
-});
-
-test('isUnverifiedAdminEmailAccount detects duplicate unverified accounts sharing admin email', () => {
-  assert.equal(isUnverifiedAdminEmailAccount('ahmedhamamm1000@gmail.com', false, 'ahmedhamamm1000@gmail.com'), true);
-  assert.equal(isUnverifiedAdminEmailAccount('AhmedHamamm1000@Gmail.com', false, 'ahmedhamamm1000@gmail.com'), true);
-  assert.equal(isUnverifiedAdminEmailAccount('ahmedhamamm1000@gmail.com', true, 'ahmedhamamm1000@gmail.com'), false);
-  assert.equal(isUnverifiedAdminEmailAccount('other@gmail.com', false, 'ahmedhamamm1000@gmail.com'), false);
 });

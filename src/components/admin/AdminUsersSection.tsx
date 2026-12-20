@@ -29,7 +29,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { ADMIN_EMAIL, auth, db } from '../../lib/firebase';
+import { ADMIN_USERNAME, auth, db } from '../../lib/firebase';
 import { RechargeRequestRecord, UserProfileRecord } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
 import {
@@ -90,15 +90,22 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
   const [roleTarget, setRoleTarget] = useState<{ user: UserProfileRecord; makeAdmin: boolean } | null>(null);
   const [roleBusy, setRoleBusy] = useState(false);
   const [adminUids, setAdminUids] = useState<Set<string>>(new Set());
+  const [primaryOwnerUid, setPrimaryOwnerUid] = useState<string>('');
   const [bonusDrafts, setBonusDrafts] = useState<Record<string, string>>({});
   const [toast, setToast] = useState<string | null>(null);
 
   const loadAdminList = useCallback(async () => {
     try {
-      const snap = await getDocs(collection(db, 'admins'));
+      const [snap, lockSnap] = await Promise.all([
+        getDocs(collection(db, 'admins')),
+        getDoc(doc(db, 'ownerLock', 'primary')),
+      ]);
       const set = new Set<string>();
       snap.forEach((d) => set.add(d.id));
       setAdminUids(set);
+      if (lockSnap.exists() && typeof lockSnap.data().ownerUid === 'string') {
+        setPrimaryOwnerUid(String(lockSnap.data().ownerUid));
+      }
     } catch {
       // non-fatal
     }
@@ -283,7 +290,7 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
     const actor = auth.currentUser;
     if (!actor) return;
     const targetEmail = (emailsByUid[target.uid] || '').trim().toLowerCase();
-    if (!makeAdmin && (target.uid === actor.uid || targetEmail === ADMIN_EMAIL.toLowerCase())) {
+    if (!makeAdmin && (target.uid === actor.uid || (primaryOwnerUid && target.uid === primaryOwnerUid))) {
       onError('لا يمكن سحب صلاحية الأدمن من حساب المالك الأساسي أو من نفسك.');
       setRoleTarget(null);
       return;
@@ -299,7 +306,7 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
             displayName: (target.displayName || 'مستخدم').slice(0, 80),
             email: targetEmail.slice(0, 160),
             grantedByUid: actor.uid,
-            grantedByEmail: (actor.email || ADMIN_EMAIL).slice(0, 160),
+            grantedByEmail: (actor.email || ADMIN_USERNAME).slice(0, 160),
             createdAt: serverTimestamp(),
           });
         }
@@ -617,7 +624,7 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
             const busy = busyUid === u.uid;
             const isSelected = selectedUids.has(u.uid);
             const email = emailsByUid[u.uid] || '';
-            const isOwnerAccount = email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
+            const isOwnerAccount = Boolean(primaryOwnerUid && u.uid === primaryOwnerUid);
             const isDelegatedAdmin = adminUids.has(u.uid);
             const hasUnactivatedAdminRole = !isOwnerAccount && !isDelegatedAdmin && u.role === 'admin';
             const isSelf = auth.currentUser?.uid === u.uid;

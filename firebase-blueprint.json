@@ -277,6 +277,17 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "grantedByUid", "grantedByEmail", "createdAt"]
+    },
+    "OwnerLock": {
+      "title": "OwnerLock",
+      "description": "Immutable binding of the primary owner role to the Firebase Auth UID of the @ahmed username account (not tied to any Gmail address).",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "username", "createdAt"]
     }
   },
   "firestore": {
@@ -294,6 +305,7 @@
     "/users/{userId}/conversations/{convId}/messages/{msgId}": { "schema": { "$ref": "Message" } },
     "/users/{userId}/guardLogs/{logId}": { "schema": { "$ref": "GuardLog" } },
     "/settings/{settingId}": { "schema": { "$ref": "GlobalSettings" } },
-    "/admins/{adminUid}": { "schema": { "$ref": "AdminGrant" } }
+    "/admins/{adminUid}": { "schema": { "$ref": "AdminGrant" } },
+    "/ownerLock/{lockId}": { "schema": { "$ref": "OwnerLock" } }
   }
 }
