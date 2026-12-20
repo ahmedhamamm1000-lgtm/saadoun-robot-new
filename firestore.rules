@@ -36,7 +36,7 @@ service cloud.firestore {
     // Admin strictly requires verified email matching the developer account or /admins allowlist
     function isAdmin() {
       return isVerified() && (
-        request.auth.token.email == 'ahmedhamamm1001@gmail.com' ||
+        request.auth.token.email.lower() == 'ahmedhamamm1001@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -238,7 +238,14 @@ service cloud.firestore {
         incoming().uid == request.auth.uid &&
         incoming().email is string && incoming().email.size() <= 160 &&
         incoming().createdAt == request.time;
-      allow update: if isAdmin();
+      allow update: if isAdmin() || (
+        isSignedIn() &&
+        existing().uid == request.auth.uid &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().email is string && incoming().email.size() <= 160 &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['email'])
+      );
       allow delete: if isAdmin() || (isSignedIn() && existing().uid == request.auth.uid);
     }
 
@@ -434,7 +441,19 @@ service cloud.firestore {
         data.hostUid is string && data.hostUid.size() > 0 && data.hostUid.size() <= 128 &&
         data.hostName is string && data.hostName.size() <= 80 &&
         data.memberIds is list && data.memberIds.size() <= 16 &&
+        (!('bannedUids' in data) || (data.bannedUids is list && data.bannedUids.size() <= 32)) &&
         data.autoAi is bool &&
+        (!('aiEnabled' in data) || data.aiEnabled is bool) &&
+        (!('aiWatchChat' in data) || data.aiWatchChat is bool) &&
+        (!('aiMood' in data) || isValidMood(data.aiMood)) &&
+        (!('aiStatusText' in data) || (data.aiStatusText is string && data.aiStatusText.size() <= 160)) &&
+        (!('aiTheme' in data) || (data.aiTheme is string && data.aiTheme in ['ice', 'emerald', 'amber', 'violet'])) &&
+        (!('aiCustomColor' in data) || (data.aiCustomColor is string && data.aiCustomColor.size() <= 16)) &&
+        (!('aiAccessory' in data) || isValidAccessory(data.aiAccessory)) &&
+        (!('aiAccessories' in data) || isValidAccessoriesList(data.aiAccessories)) &&
+        (!('aiBrainNote' in data) || (data.aiBrainNote is string && data.aiBrainNote.size() <= 2000)) &&
+        (!('allMuted' in data) || data.allMuted is bool) &&
+        (!('forceStopCallAt' in data) || data.forceStopCallAt is number) &&
         data.isLocked is bool &&
         data.pinnedNote is string && data.pinnedNote.size() <= 4000 &&
         (!('lastAiSpeechId' in data) || (data.lastAiSpeechId is string && data.lastAiSpeechId.size() <= 64)) &&
@@ -449,7 +468,9 @@ service cloud.firestore {
         data.photoURL is string && data.photoURL.size() <= 200000 &&
         data.inCall is bool &&
         data.isMuted is bool &&
+        (!('hostMuted' in data) || data.hostMuted is bool) &&
         data.handRaised is bool &&
+        (!('handRaisedAt' in data) || data.handRaisedAt is number) &&
         data.isSpeaking is bool &&
         data.updatedAt is timestamp;
     }
@@ -462,6 +483,12 @@ service cloud.firestore {
         data.role is string && data.role in ['user', 'assistant', 'system'] &&
         data.text is string && data.text.size() > 0 && data.text.size() <= 8000 &&
         (!('triggeredBy' in data) || (data.triggeredBy is string && data.triggeredBy.size() <= 80)) &&
+        (!('attachmentKind' in data) || (data.attachmentKind is string && data.attachmentKind in ['image', 'file'])) &&
+        (!('attachmentName' in data) || (data.attachmentName is string && data.attachmentName.size() <= 120)) &&
+        (!('attachmentMime' in data) || (data.attachmentMime is string && data.attachmentMime.size() <= 80)) &&
+        (!('attachmentDataUrl' in data) || (data.attachmentDataUrl is string && data.attachmentDataUrl.size() <= 420000)) &&
+        (!('attachmentText' in data) || (data.attachmentText is string && data.attachmentText.size() <= 12000)) &&
+        (!('attachmentSize' in data) || (data.attachmentSize is number && data.attachmentSize >= 0 && data.attachmentSize <= 100000000)) &&
         data.createdAt is timestamp;
     }
 
@@ -475,7 +502,7 @@ service cloud.firestore {
     }
 
     match /groupRooms/{roomCode} {
-      // Exact 8-digit get allowed for signed-in users so friends can join by code
+      // Exact 8-digit get allowed for ALL signed-in users so anyone can join by code
       allow get: if isSignedIn() && isValidRoomCode(roomCode);
       // Prevent enumerating other users' rooms
       allow list: if isAdmin() || (isSignedIn() && request.auth.uid in resource.data.memberIds);
@@ -496,14 +523,18 @@ service cloud.firestore {
         incoming().hostUid == existing().hostUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          // Host or Admin can manage room settings, lock, kick, shared note, AI speech sync
+          // Host or Admin has full control over room settings, AI power/mood/brain, lock, mute-all, stop-call, kick/ban
           ((isAdmin() || existing().hostUid == request.auth.uid) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'title', 'topic', 'robotName', 'autoAi', 'isLocked',
-              'pinnedNote', 'memberIds', 'lastAiSpeechId', 'lastAiSpeechText', 'updatedAt'
+              'title', 'topic', 'robotName', 'autoAi', 'aiEnabled', 'aiWatchChat',
+              'aiMood', 'aiStatusText', 'aiTheme', 'aiCustomColor', 'aiAccessory',
+              'aiAccessories', 'aiBrainNote', 'allMuted', 'forceStopCallAt',
+              'isLocked', 'pinnedNote', 'memberIds', 'bannedUids',
+              'lastAiSpeechId', 'lastAiSpeechText', 'updatedAt'
             ])) ||
-          // Non-host joining via exact 8-digit code when unlocked and room has space
+          // Non-host joining via exact 8-digit code when unlocked, not banned, and room has space
           (existing().isLocked != true &&
+            !(('bannedUids' in existing()) && request.auth.uid in existing().bannedUids) &&
             existing().memberIds.size() < 16 &&
             !(request.auth.uid in existing().memberIds) &&
             incoming().memberIds.hasAll(existing().memberIds) &&
@@ -516,10 +547,11 @@ service cloud.firestore {
             existing().memberIds.hasAll(incoming().memberIds) &&
             incoming().memberIds.size() == existing().memberIds.size() - 1 &&
             incoming().diff(existing()).affectedKeys().hasOnly(['memberIds', 'updatedAt'])) ||
-          // Existing member updating shared pinned note or shared AI voice broadcast
+          // Existing member syncing shared pinned note, shared AI brain/face mood/status, and shared AI voice reply
           (request.auth.uid in existing().memberIds &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'pinnedNote', 'lastAiSpeechId', 'lastAiSpeechText', 'updatedAt'
+              'pinnedNote', 'aiMood', 'aiStatusText', 'aiBrainNote',
+              'lastAiSpeechId', 'lastAiSpeechText', 'updatedAt'
             ]))
         );
 
@@ -527,13 +559,29 @@ service cloud.firestore {
 
       match /participants/{memberUid} {
         allow get, list: if isAdmin() || isRoomMember(roomCode);
-        allow create, update: if isSignedIn() &&
+        allow create: if isSignedIn() &&
           isValidId(memberUid) &&
           isOwner(memberUid) &&
           isRoomMember(roomCode) &&
           isValidGroupParticipant(incoming()) &&
           incoming().uid == request.auth.uid &&
+          (!('hostMuted' in incoming()) || incoming().hostMuted == false || isRoomHost(roomCode) || isAdmin()) &&
           incoming().updatedAt == request.time;
+        allow update: if isSignedIn() &&
+          isValidId(memberUid) &&
+          isRoomMember(roomCode) &&
+          isValidGroupParticipant(incoming()) &&
+          incoming().uid == existing().uid &&
+          incoming().updatedAt == request.time && (
+            // Host or Admin can mute/unmute, lower hand, and manage any participant
+            ((isAdmin() || isRoomHost(roomCode)) &&
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'hostMuted', 'isMuted', 'isSpeaking', 'handRaised', 'handRaisedAt', 'inCall', 'updatedAt'
+              ])) ||
+            // Member updates own presence (cannot clear hostMuted imposed by host)
+            (isOwner(memberUid) &&
+              (!('hostMuted' in existing()) || incoming().hostMuted == existing().hostMuted))
+          );
         allow delete: if isAdmin() || isOwner(memberUid) || isRoomHost(roomCode);
       }
 

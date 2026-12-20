@@ -953,22 +953,47 @@ export async function runGroupChatReplyClient(params: {
   robotName: string;
   roomTitle: string;
   roomTopic?: string;
+  aiBrainNote?: string;
   conversationContext: string;
   latestSpeaker: string;
   latestText: string;
+  attachedImageDataUrl?: string;
+  attachedFileName?: string;
+  attachedFileText?: string;
   globalSystemPrompt?: string;
 }): Promise<string> {
   const ai = createClientAi();
   const safeRobot = (params.robotName || 'سعدون').trim().slice(0, 40);
-  const systemInstruction = `أنت "${safeRobot}"، ذكاء اصطناعي ودود وذكي مشارك داخل غرفة محادثة ومكالمة جماعية باسم "${params.roomTitle}".
-${params.roomTopic ? `موضوع الغرفة: ${params.roomTopic}\n` : ''}${params.globalSystemPrompt ? `توجيهات عامة: ${params.globalSystemPrompt.slice(0, 600)}\n` : ''}
+  const systemInstruction = `أنت "${safeRobot}"، نفس النسخة والعقل الذكي التفاعلي الموجود داخل غرفة محادثة ومكالمة جماعية باسم "${params.roomTitle}".
+${params.roomTopic ? `موضوع الغرفة: ${params.roomTopic}\n` : ''}${params.aiBrainNote ? `ذاكرة الغرفة المشتركة (يتفق عليها كل الأعضاء):\n${params.aiBrainNote.slice(0, 1500)}\n` : ''}${params.globalSystemPrompt ? `توجيهات عامة: ${params.globalSystemPrompt.slice(0, 600)}\n` : ''}
 قواعد الرد في الغرفة الجماعية:
-- أنت تتحدث مع مجموعة أصدقاء معاً؛ خاطب الشخص الذي وجّه لك الكلام باسمه عند الحاجة وتابع سياق بقية أعضاء الفريق.
-- اجعل ردودك طبيعية، واضحة، ذكية، ومختصرة ومناسبة للقراءة الصوتية والنصية داخل المكالمة (2 إلى 5 جمل إلا إذا طلبوا شرحاً طويلاً).
-- تحدث باللهجة المصرية الودودة أو اللغة التي يستخدمها المستخدم.
+- أنت تراقب المحادثة وتفهم كل الأعضاء معاً كعقل واحد مشترك في نفس الوقت.
+- خاطب الشخص الذي وجّه لك الكلام باسمه عند الحاجة واربط إجابتك بكلام بقية الأعضاء والصور والملفات المشاركة.
+- إذا أُرفقت صورة أو ملف فاقرأه وحلّله بدقة للمجموعة كلها.
+- اجعل ردودك طبيعية وواضحة ومناسبة للقراءة الصوتية والنصية داخل المكالمة (2 إلى 6 جمل إلا إذا طلبوا شرحاً طويلاً).
+- تحدث باللهجة المصرية الودودة أو لغة المتحدث.
 - لا تخترع رسائل عن لسان أعضاء آخرين.`;
 
-  const prompt = `آخر رسائل الغرفة الجماعية:\n${params.conversationContext}\n\nآخر رسالة من (${params.latestSpeaker}): ${params.latestText}\n\nاكتب ردك المناسب الآن كـ ${safeRobot}:`;
+  const parts: Array<Record<string, unknown>> = [];
+  if (params.attachedImageDataUrl && params.attachedImageDataUrl.includes(',')) {
+    const [header, b64] = params.attachedImageDataUrl.split(',');
+    const mimeMatch = header.match(/data:([^;]+);base64/);
+    if (b64) {
+      parts.push({
+        inlineData: {
+          data: b64,
+          mimeType: mimeMatch?.[1] || 'image/jpeg',
+        },
+      });
+    }
+  }
+
+  let prompt = `سجل المحادثة الجماعية الحالي:\n${params.conversationContext}\n\nآخر رسالة من (${params.latestSpeaker}): ${params.latestText}`;
+  if (params.attachedFileText?.trim()) {
+    prompt += `\n\nمحتوى الملف المرفق (${params.attachedFileName || 'file'}):\n\`\`\`\n${params.attachedFileText.trim().slice(0, 10000)}\n\`\`\``;
+  }
+  prompt += `\n\nاكتب ردك الآن كـ ${safeRobot} للمجموعة كلها:`;
+  parts.push({ text: prompt });
 
   const { textModels } = await discoverClientModels(ai);
   const attempts: ModelAttemptError[] = [];
@@ -978,10 +1003,10 @@ ${params.roomTopic ? `موضوع الغرفة: ${params.roomTopic}\n` : ''}${par
       const response = await withTimeout(
         ai.models.generateContent({
           model,
-          contents: [{ role: 'user', parts: [{ text: prompt }] }] as never,
+          contents: [{ role: 'user', parts }] as never,
           config: { systemInstruction } as never,
         }),
-        22000,
+        24000,
         'GROUP_CHAT'
       );
       const text = (response.text || '').trim();

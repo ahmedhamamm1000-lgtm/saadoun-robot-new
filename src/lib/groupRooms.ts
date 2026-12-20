@@ -1,9 +1,3 @@
-export interface GroupContextMessageLike {
-  role: 'user' | 'assistant' | 'system';
-  senderName: string;
-  text: string;
-}
-
 /**
  * Generates a cryptographically strong 8-digit numeric room code (10000000 - 99999999).
  */
@@ -57,22 +51,65 @@ export function shouldTriggerGroupAi(text: string, robotName: string, autoAi: bo
   return triggers.some((t) => lower.includes(t));
 }
 
+export interface GroupContextMessageLike {
+  role: 'user' | 'assistant' | 'system';
+  senderName: string;
+  text: string;
+  attachmentKind?: 'image' | 'file';
+  attachmentName?: string;
+  attachmentText?: string;
+}
+
 /**
- * Builds a speaker-attributed context string for Gemini inside a group room.
+ * Builds a speaker-attributed context string for Gemini inside a group room,
+ * including shared images and file excerpts so the synced AI reads everything.
  */
 export function buildGroupConversationContext(
   messages: GroupContextMessageLike[],
   robotName: string,
-  maxItems = 18
+  maxItems = 22
 ): string {
   const slice = messages.filter((m) => m.role !== 'system').slice(-maxItems);
   if (slice.length === 0) return 'لا توجد رسائل سابقة في الغرفة بعد.';
   return slice
     .map((m) => {
       const speaker = m.role === 'assistant' ? `${robotName} (الذكاء الاصطناعي)` : m.senderName || 'عضو';
-      return `${speaker}: ${m.text.trim().slice(0, 400)}`;
+      let line = `${speaker}: ${m.text.trim().slice(0, 450)}`;
+      if (m.attachmentKind === 'image') {
+        line += ` [أرفق صورة: ${m.attachmentName || 'image'}]`;
+      } else if (m.attachmentKind === 'file') {
+        line += ` [أرفق ملف: ${m.attachmentName || 'file'}]`;
+        if (m.attachmentText?.trim()) {
+          line += `\nمحتوى الملف (${m.attachmentName || 'file'}):\n${m.attachmentText.trim().slice(0, 1200)}`;
+        }
+      }
+      return line;
     })
     .join('\n');
+}
+
+/**
+ * Safely validates image/file data URLs to prevent active HTML/SVG/JS execution.
+ */
+export function isSafeAttachmentDataUrl(dataUrl: unknown, kind: 'image' | 'file'): boolean {
+  if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:')) return false;
+  if (kind === 'image') {
+    return /^data:image\/(?:jpeg|jpg|png|webp|gif);base64,/i.test(dataUrl);
+  }
+  if (/^data:(?:text\/html|image\/svg\+xml|application\/xhtml\+xml|text\/javascript)/i.test(dataUrl)) {
+    return false;
+  }
+  return /^data:(?:text\/plain|text\/csv|text\/markdown|application\/json|application\/pdf|application\/octet-stream)(?:;charset=[^;,]+)?;base64,/i.test(dataUrl);
+}
+
+/**
+ * Formats byte count cleanly for Arabic UI display.
+ */
+export function formatAttachmentSize(bytes?: number): string {
+  if (!bytes || !Number.isFinite(bytes) || bytes <= 0) return '';
+  if (bytes < 1024) return `${Math.round(bytes)} بايت`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} ك.ب`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} م.ب`;
 }
 
 /**

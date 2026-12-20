@@ -29,11 +29,13 @@ import {
 } from 'firebase/auth';
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { RobotCustomization } from '../types';
-import { auth, db, googleProvider } from '../lib/firebase';
+import { ADMIN_EMAIL, auth, db, googleProvider } from '../lib/firebase';
 import {
   getArabicAccountLinkError,
   getSyntheticEmailForUsername,
   inspectLinkedProviders,
+  isSyntheticLocalEmail,
+  isUnverifiedAdminEmailAccount,
   isValidUsername,
   sanitizeUsernameInput,
 } from '../lib/accountLinking';
@@ -148,8 +150,47 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
 
   if (!open) return null;
 
-  const providerStatus = inspectLinkedProviders(user?.providerData, user?.email || userEmail);
-  const canLinkPassword = Boolean(user && providerStatus.email && !providerStatus.hasPassword);
+  const activeAuthUser = auth.currentUser && user && auth.currentUser.uid === user.uid ? auth.currentUser : user;
+  const providerStatus = inspectLinkedProviders(activeAuthUser?.providerData, activeAuthUser?.email || userEmail);
+  const canLinkPassword = Boolean(activeAuthUser && providerStatus.email && !providerStatus.hasPassword);
+  const isDuplicateAdminWarning = isUnverifiedAdminEmailAccount(
+    activeAuthUser?.email || providerStatus.email,
+    activeAuthUser?.emailVerified,
+    ADMIN_EMAIL
+  );
+
+  const syncUsernameAndPrivateProfile = async (freshUser: User, explicitUsername?: string) => {
+    const cleanRealEmail = (
+      inspectLinkedProviders(freshUser.providerData, freshUser.email || userEmail).email || ''
+    )
+      .trim()
+      .toLowerCase();
+    if (cleanRealEmail && !isSyntheticLocalEmail(cleanRealEmail)) {
+      await setDoc(
+        doc(db, 'users', freshUser.uid, 'private', 'profile'),
+        { ownerId: freshUser.uid, email: cleanRealEmail, updatedAt: serverTimestamp() },
+        { merge: true }
+      ).catch(() => undefined);
+    }
+    const targetUsername = (explicitUsername ?? currentUsername ?? '').trim().toLowerCase();
+    if (targetUsername && isValidUsername(targetUsername) && cleanRealEmail) {
+      try {
+        const uRef = doc(db, 'usernames', targetUsername);
+        const uSnap = await getDoc(uRef);
+        if (!uSnap.exists()) {
+          await setDoc(uRef, {
+            uid: freshUser.uid,
+            email: cleanRealEmail,
+            createdAt: serverTimestamp(),
+          });
+        } else if (uSnap.data().uid === freshUser.uid && String(uSnap.data().email || '').trim().toLowerCase() !== cleanRealEmail) {
+          await updateDoc(uRef, { email: cleanRealEmail });
+        }
+      } catch {
+        // non-fatal sync error
+      }
+    }
+  };
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -198,35 +239,32 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
 
     setAuthBusy('username');
     try {
-      // Preserve real verified email (critical for admin role retention!)
-      const realEmail = (user.email || userEmail || '').trim().toLowerCase();
+      const targetUser = activeAuthUser || user;
+      // Preserve real verified email (critical for admin role retention and unified login!)
+      const realEmail = (providerStatus.email || targetUser.email || userEmail || '').trim().toLowerCase();
       const targetEmail = realEmail || getSyntheticEmailForUsername(cleanUser);
       const targetRef = doc(db, 'usernames', cleanUser);
       const existingSnap = await getDoc(targetRef);
-      if (existingSnap.exists() && existingSnap.data().uid !== user.uid) {
+      if (existingSnap.exists() && existingSnap.data().uid !== targetUser.uid) {
         setAuthError(`اسم المستخدم @${cleanUser} محجوز لحساب آخر، اختر اسماً مختلفاً.`);
         return;
       }
 
       if (!existingSnap.exists()) {
         await setDoc(targetRef, {
-          uid: user.uid,
+          uid: targetUser.uid,
           email: targetEmail,
           createdAt: serverTimestamp(),
         });
-      } else if (existingSnap.data().email !== targetEmail && isAdmin) {
-        await setDoc(
-          targetRef,
-          { uid: user.uid, email: targetEmail, createdAt: serverTimestamp() },
-          { merge: true }
-        );
+      } else if (String(existingSnap.data().email || '').trim().toLowerCase() !== targetEmail) {
+        await updateDoc(targetRef, { email: targetEmail });
       }
 
       // Clean up previous username owned by this user so no stale mappings remain
       if (currentUsername && currentUsername !== cleanUser) {
         try {
           const oldSnap = await getDoc(doc(db, 'usernames', currentUsername));
-          if (oldSnap.exists() && oldSnap.data().uid === user.uid) {
+          if (oldSnap.exists() && oldSnap.data().uid === targetUser.uid) {
             await deleteDoc(doc(db, 'usernames', currentUsername));
           }
         } catch {
@@ -234,17 +272,19 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
         }
       }
 
-      await updateDoc(doc(db, 'users', user.uid), {
+      await updateDoc(doc(db, 'users', targetUser.uid), {
         username: cleanUser,
         updatedAt: serverTimestamp(),
       });
 
+      await syncUsernameAndPrivateProfile(targetUser, cleanUser);
+      if (onAuthRefreshed) await onAuthRefreshed();
       onUsernameUpdated(cleanUser);
       setUsernameInput(cleanUser);
       setAuthSuccess(
         providerStatus.hasPassword
-          ? `تم ربط اسم المستخدم @${cleanUser} بنفس حسابك! يمكنك الآن الدخول باسم المستخدم أو بالبريد وكلمة المرور أو بـ Google.`
-          : `تم حفظ اسم المستخدم @${cleanUser}! أضف كلمة مرور في الأسفل لتتمكن من الدخول باسم المستخدم أو بريد Google.`
+          ? `تم ربط اسم المستخدم @${cleanUser} بنفس حسابك (#${targetUser.uid.slice(0, 8)})! يمكنك الآن الدخول باسم المستخدم أو بالبريد (${targetEmail}) وكلمة المرور أو بـ Google.`
+          : `تم حفظ اسم المستخدم @${cleanUser} على نفس حسابك (#${targetUser.uid.slice(0, 8)})! أضف كلمة مرور في الأسفل لتتمكن من الدخول باسم المستخدم أو بريد Google.`
       );
     } catch (err) {
       setAuthError(getArabicAccountLinkError(err));
@@ -255,7 +295,8 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
 
   const handleLinkOrUpdatePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || !providerStatus.email) {
+    const targetUser = activeAuthUser || user;
+    if (!targetUser || !providerStatus.email) {
       setAuthError('لا يوجد بريد مرتبط بهذا الحساب.');
       return;
     }
@@ -273,55 +314,64 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
 
     setAuthBusy('password');
     try {
+      const targetEmail = providerStatus.email.trim().toLowerCase();
+      let freshUser: User = targetUser;
       if (!providerStatus.hasPassword) {
-        // Link Email+Password to the exact same Google Firebase UID
-        const cred = EmailAuthProvider.credential(providerStatus.email, newPasswordInput);
+        // Link Email+Password strictly to the exact same Google Firebase UID
+        const cred = EmailAuthProvider.credential(targetEmail, newPasswordInput);
         try {
-          await linkWithCredential(user, cred);
+          const linked = await linkWithCredential(targetUser, cred);
+          freshUser = linked.user;
         } catch (linkErr) {
           const code = (linkErr as { code?: string })?.code || '';
           if (code.includes('requires-recent-login') && providerStatus.hasGoogle) {
-            await reauthenticateWithPopup(user, googleProvider);
-            await linkWithCredential(user, cred);
+            await reauthenticateWithPopup(targetUser, googleProvider);
+            const linked = await linkWithCredential(auth.currentUser || targetUser, cred);
+            freshUser = linked.user;
           } else {
             throw linkErr;
           }
         }
-        await user.reload().catch(() => undefined);
-        await user.getIdToken(true).catch(() => undefined);
+        await freshUser.reload().catch(() => undefined);
+        await freshUser.getIdToken(true).catch(() => undefined);
+        await syncUsernameAndPrivateProfile(freshUser);
         if (onAuthRefreshed) await onAuthRefreshed();
         setProviderTick((t) => t + 1);
         setNewPasswordInput('');
         setConfirmPasswordInput('');
+        const shortUid = freshUser.uid.slice(0, 8);
         setAuthSuccess(
           currentUsername
-            ? `تم ربط كلمة المرور بنجاح مع الحفاظ على نفس الحساب وكافة صلاحياتك${isAdmin ? ' (بما فيها صلاحية الإدارة)' : ''}! يمكنك الآن الدخول بـ Google أو (${providerStatus.email}) أو (@${currentUsername}).`
-            : `تم ربط كلمة المرور بنجاح مع الحفاظ على نفس الحساب وكافة صلاحياتك${isAdmin ? ' (بما فيها صلاحية الإدارة)' : ''}! يمكنك الآن الدخول بـ Google أو (${providerStatus.email}).`
+            ? `تم ربط كلمة المرور بنجاح على نفس الحساب (#${shortUid}) مع الحفاظ على كافة صلاحياتك${isAdmin ? ' (بما فيها صلاحية الإدارة)' : ''}! يمكنك الآن الدخول بـ Google أو (${targetEmail}) أو (@${currentUsername}).`
+            : `تم ربط كلمة المرور بنجاح على نفس الحساب (#${shortUid}) مع الحفاظ على كافة صلاحياتك${isAdmin ? ' (بما فيها صلاحية الإدارة)' : ''}! يمكنك الآن الدخول بـ Google أو (${targetEmail}).`
         );
       } else {
-        // Already has password -> update it cleanly
+        // Already has password -> update it cleanly on the exact same UID
         try {
           if (currentPasswordInput.length >= 6) {
-            const currentCred = EmailAuthProvider.credential(providerStatus.email, currentPasswordInput);
-            await reauthenticateWithCredential(user, currentCred);
+            const currentCred = EmailAuthProvider.credential(targetEmail, currentPasswordInput);
+            await reauthenticateWithCredential(targetUser, currentCred);
           }
-          await updatePassword(user, newPasswordInput);
+          await updatePassword(auth.currentUser || targetUser, newPasswordInput);
         } catch (updErr) {
           const code = (updErr as { code?: string })?.code || '';
           if (code.includes('requires-recent-login') && providerStatus.hasGoogle) {
-            await reauthenticateWithPopup(user, googleProvider);
-            await updatePassword(user, newPasswordInput);
+            await reauthenticateWithPopup(targetUser, googleProvider);
+            await updatePassword(auth.currentUser || targetUser, newPasswordInput);
           } else {
             throw updErr;
           }
         }
-        await user.reload().catch(() => undefined);
-        await user.getIdToken(true).catch(() => undefined);
+        freshUser = auth.currentUser || targetUser;
+        await freshUser.reload().catch(() => undefined);
+        await freshUser.getIdToken(true).catch(() => undefined);
+        await syncUsernameAndPrivateProfile(freshUser);
         if (onAuthRefreshed) await onAuthRefreshed();
+        setProviderTick((t) => t + 1);
         setCurrentPasswordInput('');
         setNewPasswordInput('');
         setConfirmPasswordInput('');
-        setAuthSuccess('تم تحديث كلمة المرور بنجاح لنفس الحساب مع الاحتفاظ بكافة الصلاحيات.');
+        setAuthSuccess(`تم تحديث كلمة المرور بنجاح لنفس الحساب (#${freshUser.uid.slice(0, 8)}) مع الاحتفاظ بكافة الصلاحيات.`);
       }
     } catch (err) {
       setAuthError(getArabicAccountLinkError(err));
@@ -331,24 +381,22 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
   };
 
   const handleLinkGoogle = async () => {
-    if (!user) return;
+    const targetUser = activeAuthUser || user;
+    if (!targetUser) return;
     setAuthError(null);
     setAuthSuccess(null);
     setAuthBusy('google');
     try {
-      await linkWithPopup(user, googleProvider);
-      await user.reload().catch(() => undefined);
-      await user.getIdToken(true).catch(() => undefined);
+      const linked = await linkWithPopup(targetUser, googleProvider);
+      const freshUser = linked.user;
+      await freshUser.reload().catch(() => undefined);
+      await freshUser.getIdToken(true).catch(() => undefined);
+      await syncUsernameAndPrivateProfile(freshUser);
       if (onAuthRefreshed) await onAuthRefreshed();
-      if (user.email) {
-        await setDoc(
-          doc(db, 'users', user.uid, 'private', 'profile'),
-          { ownerId: user.uid, email: user.email, updatedAt: serverTimestamp() },
-          { merge: true }
-        );
-      }
       setProviderTick((t) => t + 1);
-      setAuthSuccess('تم ربط حساب Google بنفس حسابك بنجاح! كل محادثاتك ورصيدك وصلاحياتك محفوظة وموحدة.');
+      setAuthSuccess(
+        `تم ربط حساب Google بنفس حسابك (#${freshUser.uid.slice(0, 8)}) بنجاح! كل محادثاتك ورصيدك واسم المستخدم وكلمة المرور وصلاحياتك موحدة ومتزامنة.`
+      );
     } catch (err) {
       setAuthError(getArabicAccountLinkError(err));
     } finally {
@@ -523,10 +571,22 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
           <div className="space-y-4">
             {/* Connected Sign-in Methods Summary */}
             <div className="glass-surface rounded-2xl p-4 space-y-2.5">
-              <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
-                <Link2 className="w-4 h-4 text-sky-300" />
-                <span>طرق الدخول المربوطة بهذا الحساب الواحد</span>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
+                  <Link2 className="w-4 h-4 text-sky-300" />
+                  <span>طرق الدخول المربوطة بهذا الحساب الواحد</span>
+                </div>
+                {activeAuthUser && (
+                  <span className="text-[10px] font-mono text-slate-400" dir="ltr">
+                    UID: #{activeAuthUser.uid.slice(0, 8)} · {activeAuthUser.emailVerified ? 'بريد موثّق ✓' : 'غير موثّق'}
+                  </span>
+                )}
               </div>
+              {isDuplicateAdminWarning && (
+                <div className="rounded-xl bg-amber-500/15 border border-amber-400/35 px-3 py-2 text-[11px] text-amber-100 leading-relaxed">
+                  تنبيه مهم: هذا الحساب هو حساب بريد/كلمة مرور <strong>منفصل وغير موثّق</strong> بنفس بريد المدير ({ADMIN_EMAIL}). لاستعادة حساب المدير بالكامل سجّل خروجاً ثم ادخل عبر <strong>Google</strong> الأصلي، وبعدها اربط كلمة المرور واسم المستخدم من هنا.
+                </div>
+              )}
               {isAdmin && (
                 <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/30 px-3 py-2 text-[11px] text-emerald-200 leading-relaxed">
                   حساب مدير نظام نشط: ربط اسم المستخدم وكلمة المرور من هنا يربطهما بنفس حسابك وبنفس UID وبنفس بريد Google الموثّق، فتبقى صلاحية لوحة الإدارة كاملة عند الدخول بأي طريقة.

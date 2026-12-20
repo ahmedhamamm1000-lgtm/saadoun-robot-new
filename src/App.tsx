@@ -30,6 +30,8 @@ import {
 } from 'lucide-react';
 import {
   onAuthStateChanged,
+  onIdTokenChanged,
+  signInWithPopup,
   signOut,
   updateProfile,
   User as FirebaseUser,
@@ -53,8 +55,15 @@ import {
   ADMIN_EMAIL,
   auth,
   db,
+  googleProvider,
   testFirestoreConnection,
 } from './lib/firebase';
+import {
+  inspectLinkedProviders,
+  isSyntheticLocalEmail,
+  isUnverifiedAdminEmailAccount,
+  isValidUsername,
+} from './lib/accountLinking';
 import {
   clearAllAccessories,
   normalizeAccessories,
@@ -349,13 +358,26 @@ export default function App() {
 
   // Auth state
   const [user, setUser] = useState<FirebaseUser | null>(null);
+  const [authVersion, setAuthVersion] = useState(0);
   const [authReady, setAuthReady] = useState(false);
   const [isListedAdmin, setIsListedAdmin] = useState(false);
-  const isAdmin = Boolean(
-    user &&
-      ((user.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() && user.emailVerified) ||
-        isListedAdmin)
-  );
+  const activeAuthUser = auth.currentUser && user && auth.currentUser.uid === user.uid ? auth.currentUser : user;
+  const isAdmin = useMemo(() => {
+    void authVersion;
+    return Boolean(
+      activeAuthUser &&
+        ((activeAuthUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() && activeAuthUser.emailVerified) ||
+          isListedAdmin)
+    );
+  }, [activeAuthUser, authVersion, isListedAdmin]);
+  const isDuplicateUnverifiedAdmin = useMemo(() => {
+    void authVersion;
+    return Boolean(
+      activeAuthUser &&
+        !isListedAdmin &&
+        isUnverifiedAdminEmailAccount(activeAuthUser.email, activeAuthUser.emailVerified, ADMIN_EMAIL)
+    );
+  }, [activeAuthUser, authVersion, isListedAdmin]);
 
   // User profile & credit state
   const [userPlan, setUserPlan] = useState<UserProfileRecord['plan']>('free');
@@ -1023,6 +1045,7 @@ export default function App() {
       try {
         await fbUser.reload();
         if (auth.currentUser) setUser(auth.currentUser);
+        setAuthVersion((v) => v + 1);
       } catch {
         // non-fatal offline reload
       }
@@ -1102,12 +1125,41 @@ export default function App() {
           }));
         }
 
-        if (fbUser.email) {
+        const resolvedRealEmail = (
+          inspectLinkedProviders(fbUser.providerData, fbUser.email).email || ''
+        )
+          .trim()
+          .toLowerCase();
+        if (resolvedRealEmail && !isSyntheticLocalEmail(resolvedRealEmail)) {
           await setDoc(
             doc(db, 'users', fbUser.uid, 'private', 'profile'),
-            { ownerId: fbUser.uid, email: fbUser.email, updatedAt: serverTimestamp() },
+            { ownerId: fbUser.uid, email: resolvedRealEmail, updatedAt: serverTimestamp() },
             { merge: true }
           );
+          // Auto-heal /usernames/{username}.email so Google, Email+Password, and @username stay bound to this exact UID
+          const existingProfileUsername = snap.exists()
+            ? String((snap.data() as Partial<UserProfileRecord>).username || '').trim().toLowerCase()
+            : '';
+          if (existingProfileUsername && isValidUsername(existingProfileUsername)) {
+            try {
+              const uRef = doc(db, 'usernames', existingProfileUsername);
+              const uSnap = await getDoc(uRef);
+              if (!uSnap.exists()) {
+                await setDoc(uRef, {
+                  uid: fbUser.uid,
+                  email: resolvedRealEmail,
+                  createdAt: serverTimestamp(),
+                });
+              } else if (
+                uSnap.data().uid === fbUser.uid &&
+                String(uSnap.data().email || '').trim().toLowerCase() !== resolvedRealEmail
+              ) {
+                await updateDoc(uRef, { email: resolvedRealEmail });
+              }
+            } catch {
+              // non-fatal username sync error
+            }
+          }
         }
 
         const globalSnap = await getDoc(doc(db, 'settings', 'globalConfig'));
@@ -1210,6 +1262,17 @@ export default function App() {
       }
     });
     return unsub;
+  }, []);
+
+  // Re-render reactively whenever ID token or linked auth providers update (e.g., after linkWithCredential / linkWithPopup)
+  useEffect(() => {
+    const unsubToken = onIdTokenChanged(auth, (fbUser) => {
+      if (fbUser) {
+        setUser(fbUser);
+        setAuthVersion((v) => v + 1);
+      }
+    });
+    return unsubToken;
   }, []);
 
   const loadConversationMessages = useCallback(
@@ -3049,6 +3112,30 @@ export default function App() {
           </div>
         )}
 
+        {!isFullscreen && isDuplicateUnverifiedAdmin && (
+          <div className="bg-amber-500/20 border-b border-amber-400/40 px-4 py-2.5 flex flex-wrap items-center justify-center gap-2.5 text-xs text-amber-100">
+            <span className="font-bold">
+              أنت مسجل دخول بحساب بريد/كلمة مرور منفصل غير موثّق بنفس بريد المدير ({ADMIN_EMAIL})، ولذلك لا تظهر لوحة الإدارة.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void (async () => {
+                  try {
+                    await signOut(auth);
+                    await signInWithPopup(auth, googleProvider);
+                  } catch {
+                    setAuthModalOpen(true);
+                  }
+                })();
+              }}
+              className="rounded-xl bg-amber-300 text-slate-950 font-extrabold px-3 py-1 text-[11px] hover:bg-amber-200 transition-colors"
+            >
+              الدخول بحساب Google الأصلي للمدير
+            </button>
+          </div>
+        )}
+
         {!isFullscreen && !isCurrentUserBanned && userAdminNotice && dismissedNotice !== userAdminNotice && (
           <div className="bg-amber-500/15 border-b border-amber-400/30 px-4 py-2.5 flex items-center justify-center gap-2.5 text-xs text-amber-100">
             <Bell className="w-4 h-4 text-amber-300 shrink-0" />
@@ -3513,6 +3600,10 @@ export default function App() {
               effectiveDisplayName={effectiveDisplayName}
               effectiveUserAvatar={effectiveUserAvatar || ''}
               effectiveRobotName={effectiveRobotName}
+              faceTheme={customization.theme}
+              customFaceColor={customization.customFaceColor}
+              faceAccessory={customization.accessory}
+              faceAccessories={customization.accessories}
               isAdmin={isAdmin}
               isBanned={isCurrentUserBanned}
               globalSettings={globalSettings}
@@ -3800,6 +3891,7 @@ export default function App() {
             await auth.currentUser.reload().catch(() => undefined);
             await auth.currentUser.getIdToken(true).catch(() => undefined);
             setUser(auth.currentUser);
+            setAuthVersion((v) => v + 1);
             try {
               const adminDoc = await getDoc(doc(db, 'admins', auth.currentUser.uid));
               setIsListedAdmin(adminDoc.exists());

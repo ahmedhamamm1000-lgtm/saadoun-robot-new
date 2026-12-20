@@ -178,7 +178,7 @@
     },
     "GroupRoom": {
       "title": "GroupRoom",
-      "description": "Real-time group chat and WebRTC voice room joined via an 8-digit code.",
+      "description": "Real-time group chat and WebRTC voice room joined via an 8-digit code with synced AI face and host controls.",
       "type": "object",
       "properties": {
         "code": { "type": "string", "maxLength": 8 },
@@ -188,7 +188,19 @@
         "hostUid": { "type": "string", "maxLength": 128 },
         "hostName": { "type": "string", "maxLength": 80 },
         "memberIds": { "type": "array", "maxItems": 16 },
+        "bannedUids": { "type": "array", "maxItems": 32 },
         "autoAi": { "type": "boolean" },
+        "aiEnabled": { "type": "boolean" },
+        "aiWatchChat": { "type": "boolean" },
+        "aiMood": { "type": "string", "maxLength": 24 },
+        "aiStatusText": { "type": "string", "maxLength": 160 },
+        "aiTheme": { "type": "string", "maxLength": 16 },
+        "aiCustomColor": { "type": "string", "maxLength": 16 },
+        "aiAccessory": { "type": "string", "maxLength": 24 },
+        "aiAccessories": { "type": "array", "maxItems": 6 },
+        "aiBrainNote": { "type": "string", "maxLength": 2000 },
+        "allMuted": { "type": "boolean" },
+        "forceStopCallAt": { "type": "number" },
         "isLocked": { "type": "boolean" },
         "pinnedNote": { "type": "string", "maxLength": 4000 },
         "lastAiSpeechId": { "type": "string", "maxLength": 64 },
@@ -200,7 +212,7 @@
     },
     "GroupRoomParticipant": {
       "title": "GroupRoomParticipant",
-      "description": "Live presence and voice call status for a participant inside a group room.",
+      "description": "Live presence, host mute state, raise-hand timestamp, and voice call status inside a group room.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
@@ -208,7 +220,9 @@
         "photoURL": { "type": "string", "maxLength": 200000 },
         "inCall": { "type": "boolean" },
         "isMuted": { "type": "boolean" },
+        "hostMuted": { "type": "boolean" },
         "handRaised": { "type": "boolean" },
+        "handRaisedAt": { "type": "number" },
         "isSpeaking": { "type": "boolean" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -216,7 +230,7 @@
     },
     "GroupRoomMessage": {
       "title": "GroupRoomMessage",
-      "description": "Immutable message inside a live group room.",
+      "description": "Immutable message inside a live group room with optional image or file attachment.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
@@ -226,6 +240,12 @@
         "role": { "type": "string", "enum": ["user", "assistant", "system"] },
         "text": { "type": "string", "maxLength": 8000 },
         "triggeredBy": { "type": "string", "maxLength": 80 },
+        "attachmentKind": { "type": "string", "enum": ["image", "file"] },
+        "attachmentName": { "type": "string", "maxLength": 120 },
+        "attachmentMime": { "type": "string", "maxLength": 80 },
+        "attachmentDataUrl": { "type": "string", "maxLength": 420000 },
+        "attachmentText": { "type": "string", "maxLength": 12000 },
+        "attachmentSize": { "type": "number" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "senderUid", "senderName", "senderPhoto", "role", "text", "createdAt"]

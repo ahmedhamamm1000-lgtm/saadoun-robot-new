@@ -154,11 +154,16 @@ export const AdminUserEditModal: React.FC<AdminUserEditModalProps> = ({
           setSaving(false);
           return;
         }
-        await setDoc(mapRef, {
-          uid: user.uid,
-          email: email || `${cleanUsername}@user.saadoun.local`,
-          createdAt: serverTimestamp(),
-        });
+        const nextEmail = (email || `${cleanUsername}@user.saadoun.local`).trim().toLowerCase();
+        if (!existingSnap.exists()) {
+          await setDoc(mapRef, {
+            uid: user.uid,
+            email: nextEmail,
+            createdAt: serverTimestamp(),
+          });
+        } else if (String(existingSnap.data().email || '').trim().toLowerCase() !== nextEmail) {
+          await updateDoc(mapRef, { email: nextEmail });
+        }
       }
 
       if (oldUsername && oldUsername !== cleanUsername) {

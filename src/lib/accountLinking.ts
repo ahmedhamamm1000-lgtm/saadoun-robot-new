@@ -33,24 +33,46 @@ export function getSyntheticEmailForUsername(cleanUsername: string): string {
  * and whether they have a real email (e.g. Gmail) vs synthetic username email.
  */
 export function inspectLinkedProviders(
-  providerData: Array<{ providerId?: string | null }> | null | undefined,
+  providerData: Array<{ providerId?: string | null; email?: string | null }> | null | undefined,
   email?: string | null
 ): LinkedAuthStatus {
+  const list = providerData || [];
   const ids = new Set(
-    (providerData || []).map((p) => String(p?.providerId || '').toLowerCase()).filter(Boolean)
+    list.map((p) => String(p?.providerId || '').toLowerCase()).filter(Boolean)
   );
-  const cleanEmail = (email || '').trim();
+  const googleEmail =
+    list.find((p) => String(p?.providerId || '').toLowerCase() === 'google.com' && p?.email)?.email || '';
+  const anyProviderEmail = list.find((p) => p?.email)?.email || '';
+  const rawEmail = (email || '').trim();
+  const preferredEmail =
+    rawEmail && !isSyntheticLocalEmail(rawEmail)
+      ? rawEmail
+      : (googleEmail || anyProviderEmail || rawEmail).trim();
   return {
     hasGoogle: ids.has('google.com'),
     hasPassword: ids.has('password'),
-    email: cleanEmail,
-    isSyntheticEmail: isSyntheticLocalEmail(cleanEmail),
+    email: preferredEmail,
+    isSyntheticEmail: isSyntheticLocalEmail(preferredEmail),
   };
 }
 
 /**
+ * Detects when a user signed into a separate unverified email/password account
+ * that shares the owner/admin email address instead of the verified Google account.
+ */
+export function isUnverifiedAdminEmailAccount(
+  email: string | null | undefined,
+  emailVerified: boolean | null | undefined,
+  adminEmail: string
+): boolean {
+  if (!email || !adminEmail) return false;
+  return email.trim().toLowerCase() === adminEmail.trim().toLowerCase() && !emailVerified;
+}
+
+/**
  * Resolves the sign-in identifier entered by the user:
- * - If it contains `@`, treat it as a direct email address (e.g. Google Gmail).
+ * - Leading `@` (e.g. `@ahmed`) is treated as a username.
+ * - Otherwise if it contains `@`, treat it as a direct email address (e.g. Google Gmail).
  * - Otherwise, sanitize it as a username to look up in Firestore `usernames/{username}`.
  */
 export function classifyLoginIdentifier(raw: string): {
@@ -59,6 +81,12 @@ export function classifyLoginIdentifier(raw: string): {
 } {
   const trimmed = String(raw || '').trim();
   if (!trimmed) return { kind: 'invalid', value: '' };
+  if (trimmed.startsWith('@')) {
+    const cleanUser = sanitizeUsernameInput(trimmed.slice(1));
+    return isValidUsername(cleanUser)
+      ? { kind: 'username', value: cleanUser }
+      : { kind: 'invalid', value: cleanUser };
+  }
   if (trimmed.includes('@')) {
     return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)
       ? { kind: 'email', value: trimmed.toLowerCase() }
@@ -76,10 +104,10 @@ export function getArabicAccountLinkError(err: unknown): string {
     return 'طريقة الدخول هذه مربوطة بحسابك بالفعل.';
   }
   if (code.includes('credential-already-in-use')) {
-    return 'هذا البريد أو حساب Google مربوط بحساب آخر بالفعل.';
+    return 'يوجد حساب منفصل آخر مرتبط بهذا البريد أو بحساب Google بالفعل. إذا ظهر لك حساب مكرر، احذف الحساب المكرر غير الموثق من Firebase Console > Authentication > Users ثم أعد الربط هنا ليتم التوحيد على نفس الحساب الأصلي.';
   }
   if (code.includes('email-already-in-use')) {
-    return 'هذا البريد مسجل بالفعل بحساب آخر. إذا كان بحساب Google، سجّل دخولك بـ Google ثم افتح إعدادات حسابك > الأمان وأضف كلمة مرور واسم مستخدم.';
+    return 'هذا البريد مسجل بالفعل بحساب آخر. سجّل دخولك بـ Google الأصلي أولاً ثم افتح إعدادات حسابك > الأمان والدخول لربط كلمة المرور واسم المستخدم على نفس الحساب.';
   }
   if (code.includes('requires-recent-login')) {
     return 'لأمان حسابك، سجّل تأكيد هويتك (بإعادة الدخول بـ Google أو كلمة المرور الحالية) ثم أعد المحاولة.';

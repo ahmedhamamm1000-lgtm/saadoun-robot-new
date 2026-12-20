@@ -23,6 +23,9 @@ interface UseGroupVoiceCallParams {
   roomCode: string | null;
   currentUid: string | null;
   participants: GroupRoomParticipant[];
+  forceMutedByHost?: boolean;
+  forceStopCallAt?: number;
+  onHostForceStopCall?: () => void;
   onUpdateMyCallState: (patch: { inCall?: boolean; isMuted?: boolean; isSpeaking?: boolean }) => void;
 }
 
@@ -30,6 +33,9 @@ export function useGroupVoiceCall({
   roomCode,
   currentUid,
   participants,
+  forceMutedByHost = false,
+  forceStopCallAt,
+  onHostForceStopCall,
   onUpdateMyCallState,
 }: UseGroupVoiceCallParams) {
   const [inCall, setInCall] = useState(false);
@@ -47,10 +53,21 @@ export function useGroupVoiceCall({
   const lastSpeakingRef = useRef<boolean>(false);
   const speakerMutedRef = useRef<boolean>(false);
   const onUpdateRef = useRef(onUpdateMyCallState);
+  const onHostForceStopRef = useRef(onHostForceStopCall);
+  const forceMutedRef = useRef(forceMutedByHost);
+  const lastForceStopAtRef = useRef<number>(forceStopCallAt || 0);
 
   useEffect(() => {
     onUpdateRef.current = onUpdateMyCallState;
   }, [onUpdateMyCallState]);
+
+  useEffect(() => {
+    onHostForceStopRef.current = onHostForceStopCall;
+  }, [onHostForceStopCall]);
+
+  useEffect(() => {
+    forceMutedRef.current = forceMutedByHost;
+  }, [forceMutedByHost]);
 
   useEffect(() => {
     speakerMutedRef.current = speakerMuted;
@@ -232,9 +249,13 @@ export function useGroupVoiceCall({
         video: false,
       });
       localStreamRef.current = stream;
+      const startMuted = forceMutedRef.current;
+      stream.getAudioTracks().forEach((track) => {
+        track.enabled = !startMuted;
+      });
       setInCall(true);
-      setIsMuted(false);
-      onUpdateRef.current({ inCall: true, isMuted: false, isSpeaking: false });
+      setIsMuted(startMuted);
+      onUpdateRef.current({ inCall: true, isMuted: startMuted, isSpeaking: false });
 
       // Simple RMS speaking meter (throttled to reduce Firestore writes)
       try {
@@ -282,6 +303,10 @@ export function useGroupVoiceCall({
   const toggleMute = useCallback(() => {
     const stream = localStreamRef.current;
     if (!stream) return;
+    if (forceMutedRef.current) {
+      setCallError('المضيف قام بكتم الميكروفون الخاص بك حالياً — ارفع يدك لطلب الكلام.');
+      return;
+    }
     const nextMuted = !isMuted;
     stream.getAudioTracks().forEach((track) => {
       track.enabled = !nextMuted;
@@ -293,6 +318,46 @@ export function useGroupVoiceCall({
     }
     onUpdateRef.current({ isMuted: nextMuted, isSpeaking: nextMuted ? false : lastSpeakingRef.current });
   }, [isMuted]);
+
+  // Enforce host mute / mute-all dynamically on active mic track
+  useEffect(() => {
+    if (!inCall) return;
+    const stream = localStreamRef.current;
+    if (!stream) return;
+    if (forceMutedByHost) {
+      stream.getAudioTracks().forEach((track) => {
+        track.enabled = false;
+      });
+      if (!isMuted) {
+        setIsMuted(true);
+        setIsSpeaking(false);
+        lastSpeakingRef.current = false;
+        onUpdateRef.current({ isMuted: true, isSpeaking: false });
+      }
+    }
+  }, [forceMutedByHost, inCall, isMuted]);
+
+  // Disconnect immediately if host ends the voice call for everyone
+  useEffect(() => {
+    if (!forceStopCallAt) return;
+    if (lastForceStopAtRef.current === 0) {
+      lastForceStopAtRef.current = forceStopCallAt;
+      return;
+    }
+    if (forceStopCallAt > lastForceStopAtRef.current) {
+      lastForceStopAtRef.current = forceStopCallAt;
+      if (inCall) {
+        leaveCall();
+        setCallError('أنهى صاحب الغرفة المكالمة الصوتية للجميع.');
+        onHostForceStopRef.current?.();
+      }
+    }
+  }, [forceStopCallAt, inCall, leaveCall]);
+
+  // Reset stop marker when switching rooms
+  useEffect(() => {
+    lastForceStopAtRef.current = 0;
+  }, [roomCode]);
 
   const toggleSpeakerMute = useCallback(() => {
     setSpeakerMuted((v) => !v);
@@ -390,10 +455,12 @@ export function useGroupVoiceCall({
   return {
     inCall,
     isMuted,
+    isHostMuted: forceMutedByHost,
     isSpeaking,
     speakerMuted,
     connectedPeers,
     callError,
+    setCallError,
     joinCall,
     leaveCall,
     toggleMute,

@@ -321,7 +321,19 @@ export interface GroupRoomRecord {
   hostUid: string;
   hostName: string;
   memberIds: string[];
+  bannedUids?: string[];
   autoAi: boolean;
+  aiEnabled?: boolean;
+  aiWatchChat?: boolean;
+  aiMood?: RobotMood;
+  aiStatusText?: string;
+  aiTheme?: FaceTheme;
+  aiCustomColor?: string;
+  aiAccessory?: RobotAccessory;
+  aiAccessories?: RobotAccessory[];
+  aiBrainNote?: string;
+  allMuted?: boolean;
+  forceStopCallAt?: number;
   isLocked: boolean;
   pinnedNote: string;
   lastAiSpeechId?: string;
@@ -336,7 +348,9 @@ export interface GroupRoomParticipant {
   photoURL: string;
   inCall: boolean;
   isMuted: boolean;
+  hostMuted?: boolean;
   handRaised: boolean;
+  handRaisedAt?: number;
   isSpeaking: boolean;
   updatedAt?: unknown;
 }
@@ -349,6 +363,12 @@ export interface GroupRoomMessage {
   role: 'user' | 'assistant' | 'system';
   text: string;
   triggeredBy?: string;
+  attachmentKind?: 'image' | 'file';
+  attachmentName?: string;
+  attachmentMime?: string;
+  attachmentDataUrl?: string;
+  attachmentText?: string;
+  attachmentSize?: number;
   createdAt?: unknown;
 }
 

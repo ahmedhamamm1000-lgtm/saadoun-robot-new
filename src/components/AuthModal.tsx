@@ -8,11 +8,12 @@ import {
   updateProfile,
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { auth, db, googleProvider } from '../lib/firebase';
+import { ADMIN_EMAIL, auth, db, googleProvider } from '../lib/firebase';
 import {
   classifyLoginIdentifier,
   getArabicAccountLinkError,
   getSyntheticEmailForUsername,
+  isUnverifiedAdminEmailAccount,
   isValidUsername,
   sanitizeUsernameInput,
 } from '../lib/accountLinking';
@@ -72,23 +73,39 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
     setLoading(true);
     try {
       let targetEmail = parsed.value;
+      let foundUsernameDoc = false;
       if (parsed.kind === 'username') {
         const mapSnap = await getDoc(doc(db, 'usernames', parsed.value));
         if (mapSnap.exists() && typeof mapSnap.data().email === 'string' && mapSnap.data().email.trim()) {
-          targetEmail = String(mapSnap.data().email).trim();
+          targetEmail = String(mapSnap.data().email).trim().toLowerCase();
+          foundUsernameDoc = true;
         } else {
           // Backward compatibility fallback for legacy username-only accounts
           targetEmail = getSyntheticEmailForUsername(parsed.value);
         }
       }
-      await signInWithEmailAndPassword(auth, targetEmail, password);
+      const cred = await signInWithEmailAndPassword(auth, targetEmail, password);
+      await cred.user.reload().catch(() => undefined);
+      await cred.user.getIdToken(true).catch(() => undefined);
+      if (isUnverifiedAdminEmailAccount(cred.user.email, cred.user.emailVerified, ADMIN_EMAIL)) {
+        setTab('google');
+        setError(
+          'تم الدخول إلى حساب بريد/كلمة مرور منفصل غير موثّق بنفس بريد المدير، ولذلك لن تظهر لوحة الإدارة أو بياناتك الأصلية. اضغط «المتابعة بحساب Google» بالأسفل للدخول إلى حساب المدير الأصلي، ثم اربط كلمة المرور واسم المستخدم من إعدادات الحساب > الأمان والدخول.'
+        );
+        return;
+      }
+      if (parsed.kind === 'username' && !foundUsernameDoc) {
+        setNotice(`تم الدخول بالحساب القديم باسم @${parsed.value}. افتح إعدادات الحساب > الأمان والدخول لمزامنة بريدك الحقيقي أو ربط Google.`);
+      }
       onSuccess();
       onClose();
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
-      if (code.includes('invalid-credential') || code.includes('wrong-password')) {
+      if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
         setError(
-          'بيانات الدخول غير صحيحة. لو كنت سجلت بحساب Google لأول مرة ولم تضف كلمة مرور بعد، اضغط «Google» للدخول ثم أضف كلمة مرور واسم مستخدم من «إعدادات الحساب > الأمان».'
+          parsed.kind === 'username'
+            ? `تعذر الدخول باسم المستخدم (@${parsed.value}). تأكد من كلمة المرور أو ادخل بحساب Google أولاً ثم احفظ اسم المستخدم وكلمة المرور من «إعدادات الحساب > الأمان والدخول».`
+            : 'بيانات الدخول غير صحيحة. لو كنت سجلت بحساب Google لأول مرة ولم تضف كلمة مرور بعد، اضغط «Google» للدخول ثم أضف كلمة مرور واسم مستخدم من «إعدادات الحساب > الأمان والدخول».'
         );
       } else {
         setError(getArabicAccountLinkError(err));
@@ -106,6 +123,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
     const cleanUser = username.trim() ? sanitizeUsernameInput(username) : '';
     if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       setError('أدخل بريداً إلكترونياً صحيحاً.');
+      return;
+    }
+    if (cleanEmail === ADMIN_EMAIL.toLowerCase()) {
+      setTab('google');
+      setError(
+        'هذا البريد هو حساب المالك/المدير ولا يُسمح بإنشاء حساب جديد مكرر بنفس البريد. اضغط «المتابعة بحساب Google» أولاً، ثم اربط كلمة المرور واسم المستخدم من داخل «إعدادات الحساب > الأمان والدخول» لتحتفظ بصلاحيات الإدارة كاملة.'
+      );
       return;
     }
     if (cleanUser && !isValidUsername(cleanUser)) {
