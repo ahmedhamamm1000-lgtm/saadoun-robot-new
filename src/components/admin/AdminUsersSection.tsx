@@ -130,6 +130,9 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
       );
       setEmailsByUid((prev) => {
         const next = { ...prev };
+        for (const u of targetUsers.slice(0, 60)) {
+          if (!(u.uid in next)) next[u.uid] = '';
+        }
         for (const e of entries) {
           if (e && e[1]) next[e[0]] = e[1];
         }
@@ -141,10 +144,11 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
   }, []);
 
   useEffect(() => {
-    if (users.length > 0 && Object.keys(emailsByUid).length === 0) {
-      void loadEmails(users);
+    const missing = users.filter((u) => !(u.uid in emailsByUid));
+    if (missing.length > 0 && !loadingEmails) {
+      void loadEmails(missing);
     }
-  }, [users, emailsByUid, loadEmails]);
+  }, [users, emailsByUid, loadingEmails, loadEmails]);
 
   const filteredUsers = useMemo(
     () =>
@@ -287,14 +291,18 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
     setRoleBusy(true);
     try {
       if (makeAdmin) {
-        await setDoc(doc(db, 'admins', target.uid), {
-          uid: target.uid,
-          displayName: (target.displayName || 'مستخدم').slice(0, 80),
-          email: targetEmail.slice(0, 160),
-          grantedByUid: actor.uid,
-          grantedByEmail: (actor.email || ADMIN_EMAIL).slice(0, 160),
-          createdAt: serverTimestamp(),
-        });
+        const adminRef = doc(db, 'admins', target.uid);
+        const existingAdmin = await getDoc(adminRef);
+        if (!existingAdmin.exists()) {
+          await setDoc(adminRef, {
+            uid: target.uid,
+            displayName: (target.displayName || 'مستخدم').slice(0, 80),
+            email: targetEmail.slice(0, 160),
+            grantedByUid: actor.uid,
+            grantedByEmail: (actor.email || ADMIN_EMAIL).slice(0, 160),
+            createdAt: serverTimestamp(),
+          });
+        }
       } else {
         await deleteDoc(doc(db, 'admins', target.uid));
       }
@@ -611,7 +619,7 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
             const email = emailsByUid[u.uid] || '';
             const isOwnerAccount = email.trim().toLowerCase() === ADMIN_EMAIL.toLowerCase();
             const isDelegatedAdmin = adminUids.has(u.uid);
-            const isEffectiveAdmin = isOwnerAccount || isDelegatedAdmin || u.role === 'admin';
+            const hasUnactivatedAdminRole = !isOwnerAccount && !isDelegatedAdmin && u.role === 'admin';
             const isSelf = auth.currentUser?.uid === u.uid;
 
             return (
@@ -661,10 +669,15 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
                             <Crown className="w-3 h-3" />
                             <span>المالك</span>
                           </span>
-                        ) : isEffectiveAdmin ? (
+                        ) : isDelegatedAdmin ? (
                           <span className="rounded-md bg-emerald-500/25 border border-emerald-400/40 px-2 py-0.5 text-[10px] font-extrabold text-emerald-200 flex items-center gap-1">
                             <Crown className="w-3 h-3" />
-                            <span>أدمن</span>
+                            <span>أدمن مفعّل</span>
+                          </span>
+                        ) : hasUnactivatedAdminRole ? (
+                          <span className="rounded-md bg-orange-500/25 border border-orange-400/40 px-2 py-0.5 text-[10px] font-extrabold text-orange-200 flex items-center gap-1">
+                            <Crown className="w-3 h-3" />
+                            <span>أدمن غير مفعّل</span>
                           </span>
                         ) : null}
                         <span className="rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-bold text-slate-200 uppercase">
@@ -733,17 +746,23 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
                         onClick={() =>
                           setRoleTarget({
                             user: u,
-                            makeAdmin: !(isDelegatedAdmin && u.role === 'admin'),
+                            makeAdmin: !isDelegatedAdmin,
                           })
                         }
                         className={`rounded-xl px-3 py-1.5 text-xs font-bold flex items-center gap-1 min-h-[34px] border ${
-                          isDelegatedAdmin && u.role === 'admin'
+                          isDelegatedAdmin
                             ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-100 hover:bg-red-500/20 hover:border-red-400/40 hover:text-red-100'
                             : 'bg-amber-500/15 border-amber-400/35 text-amber-200 hover:bg-amber-500/25'
                         }`}
                       >
                         <Crown className="w-3.5 h-3.5" />
-                        <span>{isDelegatedAdmin && u.role === 'admin' ? 'سحب الأدمن' : 'منح أدمن'}</span>
+                        <span>
+                          {isDelegatedAdmin
+                            ? 'سحب الأدمن'
+                            : hasUnactivatedAdminRole
+                              ? 'تفعيل الأدمن'
+                              : 'منح أدمن'}
+                        </span>
                       </button>
                     )}
                     <button

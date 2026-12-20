@@ -31,6 +31,7 @@ import {
 import {
   onAuthStateChanged,
   onIdTokenChanged,
+  sendEmailVerification,
   signInWithPopup,
   signOut,
   updateProfile,
@@ -362,23 +363,29 @@ export default function App() {
   const [authVersion, setAuthVersion] = useState(0);
   const [authReady, setAuthReady] = useState(false);
   const [isListedAdmin, setIsListedAdmin] = useState(false);
+  const [adminVerifyNotice, setAdminVerifyNotice] = useState<string | null>(null);
   const activeAuthUser = auth.currentUser && user && auth.currentUser.uid === user.uid ? auth.currentUser : user;
+  const resolvedAuthEmail = useMemo(() => {
+    void authVersion;
+    if (!activeAuthUser) return '';
+    return inspectLinkedProviders(activeAuthUser.providerData, activeAuthUser.email).email || '';
+  }, [activeAuthUser, authVersion]);
   const isAdmin = useMemo(() => {
     void authVersion;
     return Boolean(
       activeAuthUser &&
-        ((activeAuthUser.email?.toLowerCase() === ADMIN_EMAIL.toLowerCase() && activeAuthUser.emailVerified) ||
+        ((resolvedAuthEmail.toLowerCase() === ADMIN_EMAIL.toLowerCase() && activeAuthUser.emailVerified) ||
           isListedAdmin)
     );
-  }, [activeAuthUser, authVersion, isListedAdmin]);
+  }, [activeAuthUser, authVersion, isListedAdmin, resolvedAuthEmail]);
   const isDuplicateUnverifiedAdmin = useMemo(() => {
     void authVersion;
     return Boolean(
       activeAuthUser &&
         !isListedAdmin &&
-        isUnverifiedAdminEmailAccount(activeAuthUser.email, activeAuthUser.emailVerified, ADMIN_EMAIL)
+        isUnverifiedAdminEmailAccount(resolvedAuthEmail, activeAuthUser.emailVerified, ADMIN_EMAIL)
     );
-  }, [activeAuthUser, authVersion, isListedAdmin]);
+  }, [activeAuthUser, authVersion, isListedAdmin, resolvedAuthEmail]);
 
   // User profile & credit state
   const [userPlan, setUserPlan] = useState<UserProfileRecord['plan']>('free');
@@ -1042,9 +1049,10 @@ export default function App() {
         return;
       }
 
-      // Refresh auth token & check /admins/{uid} allowlist so admin role never drops after linking username/password
+      // Refresh auth user & force fresh ID token so Firestore rules see updated email_verified immediately
       try {
         await fbUser.reload();
+        await fbUser.getIdToken(true);
         if (auth.currentUser) setUser(auth.currentUser);
         setAuthVersion((v) => v + 1);
       } catch {
@@ -2967,26 +2975,41 @@ export default function App() {
                 {effectiveRobotName}
               </button>
 
-              <nav aria-label="التنقل الرئيسي" className="hidden lg:flex items-center gap-3.5 xl:gap-5 text-[13px] xl:text-sm font-medium">
-                {navItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    aria-current={activeTab === item.id ? 'page' : undefined}
-                    onClick={() => setActiveTab(item.id)}
-                    className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
-                      activeTab === item.id
-                        ? customization.themeMode === 'dark'
-                          ? 'text-white border-sky-400 font-bold'
-                          : 'text-slate-950 border-sky-600 font-bold'
-                        : customization.themeMode === 'dark'
-                          ? 'border-transparent text-slate-300 hover:text-white'
-                          : 'border-transparent text-slate-600 hover:text-slate-950'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
+              <nav aria-label="التنقل الرئيسي" className="hidden lg:flex flex-1 min-w-0 justify-start xl:justify-center items-center gap-2.5 xl:gap-5 overflow-x-auto text-[13px] xl:text-sm font-medium px-1">
+                {navItems.map((item) => {
+                  const isRooms = item.id === 'rooms';
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-current={activeTab === item.id ? 'page' : undefined}
+                      onClick={() => setActiveTab(item.id)}
+                      className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors flex items-center gap-1.5 ${
+                        activeTab === item.id
+                          ? customization.themeMode === 'dark'
+                            ? 'text-white border-sky-400 font-bold'
+                            : 'text-slate-950 border-sky-600 font-bold'
+                          : isRooms
+                            ? customization.themeMode === 'dark'
+                              ? 'border-transparent text-sky-300 hover:text-sky-100 font-semibold'
+                              : 'border-transparent text-sky-700 hover:text-sky-900 font-semibold'
+                            : customization.themeMode === 'dark'
+                              ? 'border-transparent text-slate-300 hover:text-white'
+                              : 'border-transparent text-slate-600 hover:text-slate-950'
+                      }`}
+                    >
+                      {isRooms && <Users className="w-3.5 h-3.5 shrink-0" />}
+                      {isRooms ? (
+                        <>
+                          <span className="xl:hidden">غرف</span>
+                          <span className="hidden xl:inline">{item.label}</span>
+                        </>
+                      ) : (
+                        <span>{item.label}</span>
+                      )}
+                    </button>
+                  );
+                })}
                 {isAdmin && (
                   <button
                     type="button"
@@ -3133,9 +3156,9 @@ export default function App() {
         )}
 
         {!isFullscreen && isDuplicateUnverifiedAdmin && (
-          <div className="bg-amber-500/20 border-b border-amber-400/40 px-4 py-2.5 flex flex-wrap items-center justify-center gap-2.5 text-xs text-amber-100">
-            <span className="font-bold">
-              أنت مسجل دخول بحساب بريد/كلمة مرور منفصل غير موثّق بنفس بريد المدير ({ADMIN_EMAIL})، ولذلك لا تظهر لوحة الإدارة.
+          <div className="bg-amber-500/20 border-b border-amber-400/40 px-4 py-2.5 flex flex-wrap items-center justify-center gap-2 text-xs text-amber-100">
+            <span className="font-bold text-center">
+              هذا الحساب ({ADMIN_EMAIL}) غير موثّق بعد؛ لتفعيل صلاحية الأدمن بالكامل ادخل عبر Google الموثّق أو أكّد بريدك الإلكتروني ثم اضغط تحديث الصلاحية.
             </span>
             <button
               type="button"
@@ -3151,8 +3174,56 @@ export default function App() {
               }}
               className="rounded-xl bg-amber-300 text-slate-950 font-extrabold px-3 py-1 text-[11px] hover:bg-amber-200 transition-colors"
             >
-              الدخول بحساب Google الأصلي للمدير
+              الدخول بحساب Google
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                void (async () => {
+                  if (!auth.currentUser) return;
+                  try {
+                    await sendEmailVerification(auth.currentUser);
+                    setAdminVerifyNotice('تم إرسال رابط التأكيد إلى بريدك الإلكتروني. بعد الضغط عليه اضغط «تحديث الصلاحية».');
+                  } catch {
+                    setAdminVerifyNotice('تعذر إرسال رابط التأكيد الآن. جرّب الدخول مباشرة بحساب Google.');
+                  }
+                })();
+              }}
+              className="rounded-xl bg-white/15 border border-amber-300/40 text-amber-50 font-bold px-3 py-1 text-[11px] hover:bg-white/25 transition-colors"
+            >
+              إرسال رابط التأكيد
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void (async () => {
+                  if (!auth.currentUser) return;
+                  try {
+                    await auth.currentUser.reload();
+                    await auth.currentUser.getIdToken(true);
+                    setUser(auth.currentUser);
+                    setAuthVersion((v) => v + 1);
+                    const adminDoc = await getDoc(doc(db, 'admins', auth.currentUser.uid));
+                    setIsListedAdmin(adminDoc.exists());
+                    setAdminVerifyNotice(
+                      auth.currentUser.emailVerified || adminDoc.exists()
+                        ? 'تم تفعيل صلاحية الأدمن بنجاح!'
+                        : 'البريد ما زال غير موثّق — افتح رسالة التأكيد في بريدك أو ادخل بـ Google.'
+                    );
+                  } catch {
+                    setAdminVerifyNotice('تعذر تحديث الصلاحية الآن.');
+                  }
+                })();
+              }}
+              className="rounded-xl bg-emerald-400/25 border border-emerald-300/40 text-emerald-100 font-bold px-3 py-1 text-[11px] hover:bg-emerald-400/35 transition-colors"
+            >
+              تحديث الصلاحية
+            </button>
+            {adminVerifyNotice && (
+              <span className="w-full text-center text-[11px] text-amber-200 font-semibold">
+                {adminVerifyNotice}
+              </span>
+            )}
           </div>
         )}
 
@@ -3529,6 +3600,8 @@ export default function App() {
               {!isFullscreen && (
                 <div className={`flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs pt-2 ${customization.themeMode === 'dark' ? 'text-slate-400' : 'text-slate-600'}`}>
                   <button type="button" onClick={() => setActiveTab('chat')} className="hover:text-sky-400 transition-colors">دردشة نصية وصوتية</button>
+                  <span aria-hidden="true" className="opacity-40">·</span>
+                  <button type="button" onClick={() => setActiveTab('rooms')} className="hover:text-sky-400 text-sky-400/90 font-semibold transition-colors">غرف جماعية</button>
                   <span aria-hidden="true" className="opacity-40">·</span>
                   <button type="button" onClick={() => setActiveTab('guard')} className="hover:text-sky-400 transition-colors">كاميرا وتحليل عند الطلب</button>
                   {isAdmin && (

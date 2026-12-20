@@ -35,7 +35,10 @@ service cloud.firestore {
 
     // Primary owner strictly requires verified email matching ahmedhamamm1000@gmail.com
     function isPrimaryOwner() {
-      return isVerified() && request.auth.token.email.lower() == 'ahmedhamamm1000@gmail.com';
+      return isVerified() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'ahmedhamamm1000@gmail.com';
     }
 
     // Admin is either the verified primary owner OR an explicit UID granted inside /admins/{uid}

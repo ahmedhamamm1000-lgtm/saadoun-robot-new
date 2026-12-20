@@ -1,4 +1,4 @@
-const CACHE_NAME = 'saadoun-pwa-v2';
+const CACHE_NAME = 'saadoun-pwa-v3';
 const PRECACHE_ASSETS = [
   '/',
   '/offline.html',
@@ -32,19 +32,37 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/ws/')) return;
   if (url.origin !== self.location.origin && !url.hostname.includes('fonts.g')) return;
 
-  if (request.mode === 'navigate') {
+  const isCodeOrHtml =
+    request.mode === 'navigate' ||
+    request.destination === 'script' ||
+    request.destination === 'style' ||
+    request.destination === 'document' ||
+    url.pathname.endsWith('.js') ||
+    url.pathname.endsWith('.mjs') ||
+    url.pathname.endsWith('.css') ||
+    url.pathname.endsWith('.html');
+
+  if (isCodeOrHtml) {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const clone = response.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          if (response && response.ok && (url.origin === self.location.origin || url.hostname.includes('fonts.g'))) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
           return response;
         })
         .catch(() =>
-          caches
-            .match('/offline.html')
-            .then((offlineRes) => offlineRes || caches.match('/'))
-            .then((res) => res || new Response('أنت حالياً غير متصل بالإنترنت', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }))
+          caches.match(request).then((cached) => {
+            if (cached) return cached;
+            if (request.mode === 'navigate') {
+              return caches
+                .match('/offline.html')
+                .then((offlineRes) => offlineRes || caches.match('/'))
+                .then((res) => res || new Response('أنت حالياً غير متصل بالإنترنت', { status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' } }));
+            }
+            return new Response('', { status: 504 });
+          })
         )
     );
     return;
