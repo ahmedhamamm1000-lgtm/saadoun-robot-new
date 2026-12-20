@@ -1,17 +1,18 @@
 {
   "version": 2,
-  "buildCommand": "vite build",
+  "installCommand": "npm install",
+  "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "framework": "vite",
   "functions": {
-    "api/index.ts": {
-      "maxDuration": 60
+    "api/index.mjs": {
+      "maxDuration": 30
     }
   },
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/index"
+      "destination": "/api/index.mjs"
     },
     {
       "source": "/((?!api/|assets/|src/assets/|sw\\.js|manifest\\.json|offline\\.html|icon\\.svg|apple-touch-icon\\.png|pwa-.*\\.png|favicon\\.ico).*)",

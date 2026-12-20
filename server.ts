@@ -1367,7 +1367,7 @@ function setupWebSocketServer(server: http.Server) {
 async function startServer() {
   const server = http.createServer(app);
   setupWebSocketServer(server);
-  if (!IS_PROD) {
+  if (!IS_PROD && !IS_VERCEL) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({ server: { middlewareMode: true }, appType: 'spa' });
     app.use(vite.middlewares);
