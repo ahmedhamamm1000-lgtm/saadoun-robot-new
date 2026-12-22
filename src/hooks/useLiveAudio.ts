@@ -711,6 +711,21 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     }
   }, []);
 
+  const sendVideoFrame = useCallback((base64Jpeg: string) => {
+    if (!isActiveRef.current || !base64Jpeg) return;
+    if (directSessionRef.current) {
+      try {
+        directSessionRef.current.sendRealtimeInput({ video: { data: base64Jpeg, mimeType: 'image/jpeg' } });
+      } catch { /* ignore */ }
+      return;
+    }
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      try {
+        wsRef.current.send(JSON.stringify({ type: 'video', data: base64Jpeg }));
+      } catch { /* ignore */ }
+    }
+  }, []);
+
   useEffect(() => () => {
     stopSession();
     if (outputCtxRef.current) void outputCtxRef.current.close().catch(() => undefined);
@@ -720,6 +735,6 @@ export function useLiveAudio(options: UseLiveAudioOptions) {
     isActive, isConnecting, isMuted, isSpeaking, isUserTalking,
     liveUserText, liveAssistantText, statusError, audioLevelRef, spectrumRef,
     startSession, stopSession, toggleMute, stopAllPlayback, playWavBase64, speakLocalSpeech,
-    sendLiveContextUpdate, clearError: () => setStatusError(null),
+    sendLiveContextUpdate, sendVideoFrame, clearError: () => setStatusError(null),
   };
 }

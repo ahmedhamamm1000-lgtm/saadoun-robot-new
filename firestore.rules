@@ -176,6 +176,17 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidKnownFace(data) {
+      return data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.ownerId is string && data.ownerId == request.auth.uid &&
+        data.name is string && data.name.size() > 0 && data.name.size() <= 60 &&
+        (!('relation' in data) || (data.relation is string && data.relation.size() <= 60)) &&
+        data.photoDataUrl is string && data.photoDataUrl.size() > 20 && data.photoDataUrl.size() <= 180000 &&
+        data.photoDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,.*') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidGlobalSettings(data) {
       return isValidVoice(data.defaultVoice) &&
         data.searchEnabledByDefault is bool &&
@@ -451,6 +462,33 @@ service cloud.firestore {
           incoming().createdAt == request.time;
         allow update: if false;
         allow delete: if isValidId(userId) && isValidId(logId) && (isOwner(userId) || isAdmin());
+      }
+
+      // ---- Private Enrolled Known Faces (owner-only, compressed JPEG data URLs) ----
+      match /knownFaces/{faceId} {
+        allow get: if isValidId(userId) && isValidId(faceId) && (isOwner(userId) || isAdmin());
+        allow list: if isSignedIn() && (isOwner(userId) || isAdmin()) && resource.data.ownerId == userId;
+        allow create: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(faceId) &&
+          isOwner(userId) &&
+          isValidKnownFace(incoming()) &&
+          incoming().id == faceId &&
+          incoming().keys().hasAll(['id', 'ownerId', 'name', 'photoDataUrl', 'createdAt', 'updatedAt']) &&
+          incoming().keys().hasOnly(['id', 'ownerId', 'name', 'relation', 'photoDataUrl', 'createdAt', 'updatedAt']) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isSignedIn() &&
+          isValidId(userId) &&
+          isValidId(faceId) &&
+          isOwner(userId) &&
+          isValidKnownFace(incoming()) &&
+          incoming().id == existing().id &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'relation', 'photoDataUrl', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(faceId) && (isOwner(userId) || isAdmin());
       }
     }
 

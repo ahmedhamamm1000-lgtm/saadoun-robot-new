@@ -42,7 +42,7 @@ export function buildSaadounSystemPrompt(options?: {
     ? `\nمعلومات وتفضيلات محفوظة من الذاكرة الدائمة:\n${options.memorySummary.trim()}`
     : '';
   const devicePart = options?.deviceContext?.trim()
-    ? `\n[معلومات الجهاز والحالة الحقيقية المسجلة الآن — اعتمد عليها بدقة لما يسألك عن البطارية أو الوقت أو الاتصال أو الرصيد أو حالة الوجه]:\n${options.deviceContext.trim()}`
+    ? `\n[معلومات الجهاز والكاميرا الحية المسجلة الآن — اعتمد عليها بدقة لما يسألك عن البطارية أو الوقت أو الاتصال أو الرصيد أو حالة الوجه أو "أنا مين؟" أو "إيه اللي أنت شايفه؟"]:\n${options.deviceContext.trim()}`
     : '';
   const globalPromptPart = options?.globalSystemPrompt?.trim()
     ? `\n[توجيهات وتخصص عام من مدير النظام — التزم به دائماً مع جميع المستخدمين]:\n${options.globalSystemPrompt.trim()}`

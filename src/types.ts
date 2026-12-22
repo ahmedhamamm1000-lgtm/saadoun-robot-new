@@ -173,6 +173,33 @@ export interface GuardEvent {
   createdAt: number;
 }
 
+export interface KnownFace {
+  id: string;
+  name: string;
+  relation?: string;
+  photoDataUrl: string;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+export interface DetectedPersonInFrame {
+  name: string;
+  matched: boolean;
+  confidence: 'high' | 'medium' | 'low';
+  position?: string;
+}
+
+export interface LiveVisionResult {
+  people: DetectedPersonInFrame[];
+  objects: string[];
+  sceneDescription: string;
+  answer: string;
+  greeting: string;
+  alertLevel: 'safe' | 'welcome' | 'warning' | 'alert';
+  updatedAt: number;
+  model?: string;
+}
+
 export interface UserFeatureFlags {
   liveVoice?: boolean;
   imageGen?: boolean;

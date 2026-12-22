@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Mail, Lock, User, LogIn, UserPlus, Loader2, AlertCircle, ShieldCheck, Crown } from 'lucide-react';
+import { X, Mail, Lock, User, LogIn, UserPlus, Loader2, AlertCircle, ShieldCheck } from 'lucide-react';
 import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -25,7 +25,7 @@ interface AuthModalProps {
   onSuccess: () => void;
 }
 
-type AuthTab = 'google' | 'credentials' | 'username_signup' | 'admin';
+type AuthTab = 'google' | 'credentials' | 'username_signup';
 type AuthMode = 'login' | 'signup';
 
 async function ensurePrimaryOwnerLock(fbUser: FirebaseUser): Promise<boolean> {
@@ -75,7 +75,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
   const [identifier, setIdentifier] = useState('');
   const [email, setEmail] = useState('');
   const [username, setUsername] = useState('');
-  const [adminUsername, setAdminUsername] = useState('Ahmed');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -99,71 +98,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
     }
   };
 
-  const handleAdminSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setNotice(null);
-    const cleanUser = sanitizeUsernameInput(adminUsername);
-    if (cleanUser !== ADMIN_USERNAME) {
-      setError('اسم مستخدم المالك الأساسي هو Ahmed فقط (بدون بريد إلكتروني).');
-      return;
-    }
-    if (password.length < 6) {
-      setError('كلمة المرور يجب ألا تقل عن 6 أحرف.');
-      return;
-    }
-
-    setLoading(true);
-    try {
-      let targetEmail = ADMIN_AUTH_EMAIL;
-      try {
-        const mapSnap = await getDoc(doc(db, 'usernames', ADMIN_USERNAME));
-        if (mapSnap.exists() && typeof mapSnap.data().email === 'string' && mapSnap.data().email.trim()) {
-          targetEmail = String(mapSnap.data().email).trim().toLowerCase();
-        }
-      } catch {
-        // fallback to ADMIN_AUTH_EMAIL
-      }
-
-      let signedInUser: FirebaseUser | null = null;
-      try {
-        const cred = await signInWithEmailAndPassword(auth, targetEmail, password);
-        signedInUser = cred.user;
-      } catch (signInErr) {
-        const code = (signInErr as { code?: string })?.code || '';
-        if (code.includes('user-not-found') || code.includes('invalid-credential')) {
-          // First-time setup: create the @ahmed account with the password entered by the owner
-          try {
-            const created = await createUserWithEmailAndPassword(auth, ADMIN_AUTH_EMAIL, password);
-            await updateProfile(created.user, { displayName: 'Ahmed' }).catch(() => undefined);
-            signedInUser = created.user;
-          } catch (createErr) {
-            const createCode = (createErr as { code?: string })?.code || '';
-            if (createCode.includes('email-already-in-use')) {
-              setError('كلمة المرور غير صحيحة لحساب المدير Ahmed.');
-              return;
-            }
-            throw createErr;
-          }
-        } else {
-          throw signInErr;
-        }
-      }
-
-      if (signedInUser) {
-        await signedInUser.reload().catch(() => undefined);
-        await signedInUser.getIdToken(true).catch(() => undefined);
-        await ensurePrimaryOwnerLock(signedInUser);
-        onSuccess();
-        onClose();
-      }
-    } catch (err) {
-      setError(getArabicAccountLinkError(err));
-    } finally {
-      setLoading(false);
-    }
-  };
-
   const handleUnifiedLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -178,44 +112,72 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       return;
     }
 
+    const isPrimaryOwnerLogin = parsed.kind === 'username' && parsed.value === ADMIN_USERNAME;
+
     setLoading(true);
     try {
       let targetEmail = parsed.value;
       let foundUsernameDoc = false;
       if (parsed.kind === 'username') {
-        const mapSnap = await getDoc(doc(db, 'usernames', parsed.value));
-        if (mapSnap.exists() && typeof mapSnap.data().email === 'string' && mapSnap.data().email.trim()) {
-          targetEmail = String(mapSnap.data().email).trim().toLowerCase();
-          foundUsernameDoc = true;
-        } else {
-          targetEmail = getSyntheticEmailForUsername(parsed.value);
+        try {
+          const mapSnap = await getDoc(doc(db, 'usernames', parsed.value));
+          if (mapSnap.exists() && typeof mapSnap.data().email === 'string' && mapSnap.data().email.trim()) {
+            targetEmail = String(mapSnap.data().email).trim().toLowerCase();
+            foundUsernameDoc = true;
+          } else {
+            targetEmail = isPrimaryOwnerLogin ? ADMIN_AUTH_EMAIL : getSyntheticEmailForUsername(parsed.value);
+          }
+        } catch {
+          targetEmail = isPrimaryOwnerLogin ? ADMIN_AUTH_EMAIL : getSyntheticEmailForUsername(parsed.value);
         }
       }
-      const cred = await signInWithEmailAndPassword(auth, targetEmail, password);
-      await cred.user.reload().catch(() => undefined);
-      await cred.user.getIdToken(true).catch(() => undefined);
-      if (parsed.kind === 'username' && parsed.value === ADMIN_USERNAME) {
-        await ensurePrimaryOwnerLock(cred.user);
+
+      let signedInUser: FirebaseUser | null = null;
+      try {
+        const cred = await signInWithEmailAndPassword(auth, targetEmail, password);
+        signedInUser = cred.user;
+      } catch (signInErr) {
+        const code = (signInErr as { code?: string })?.code || '';
+        if (isPrimaryOwnerLogin && (code.includes('user-not-found') || code.includes('invalid-credential'))) {
+          try {
+            const created = await createUserWithEmailAndPassword(auth, ADMIN_AUTH_EMAIL, password);
+            await updateProfile(created.user, { displayName: 'Ahmed' }).catch(() => undefined);
+            signedInUser = created.user;
+          } catch (createErr) {
+            const createCode = (createErr as { code?: string })?.code || '';
+            if (createCode.includes('email-already-in-use')) {
+              setError('كلمة المرور غير صحيحة لحساب Ahmed.');
+              return;
+            }
+            throw createErr;
+          }
+        } else {
+          throw signInErr;
+        }
       }
-      if (parsed.kind === 'username' && !foundUsernameDoc && parsed.value !== ADMIN_USERNAME) {
-        setNotice(`تم الدخول بالحساب باسم @${parsed.value}. يمكنك ربط حساب Google من إعدادات الحساب > الأمان.`);
+
+      if (signedInUser) {
+        await signedInUser.reload().catch(() => undefined);
+        await signedInUser.getIdToken(true).catch(() => undefined);
+        if (isPrimaryOwnerLogin) {
+          await ensurePrimaryOwnerLock(signedInUser);
+        }
+        if (parsed.kind === 'username' && !foundUsernameDoc && !isPrimaryOwnerLogin) {
+          setNotice(`تم الدخول بالحساب باسم @${parsed.value}. يمكنك ربط حساب Google من إعدادات الحساب > الأمان.`);
+        }
+        onSuccess();
+        onClose();
       }
-      onSuccess();
-      onClose();
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
-        if (parsed.kind === 'username' && parsed.value === ADMIN_USERNAME) {
-          setTab('admin');
-          setAdminUsername('Ahmed');
-          setError('لدخول أو تفعيل حساب المدير لأول مرة بدون بريد إلكتروني، استخدم تبويب «المدير» واكتب كلمة المرور التي اخترتها.');
-        } else {
-          setError(
-            parsed.kind === 'username'
+        setError(
+          isPrimaryOwnerLogin
+            ? 'كلمة المرور غير صحيحة لحساب Ahmed.'
+            : parsed.kind === 'username'
               ? `تعذر الدخول باسم المستخدم (@${parsed.value}). تأكد من كلمة المرور أو اربط اسم المستخدم من «إعدادات الحساب > الأمان والدخول».`
               : 'بيانات الدخول غير صحيحة. لو كنت سجلت بحساب Google لأول مرة ولم تضف كلمة مرور بعد، اضغط «Google» للدخول ثم أضف كلمة مرور من «إعدادات الحساب > الأمان والدخول».'
-          );
-        }
+        );
       } else {
         setError(getArabicAccountLinkError(err));
       }
@@ -235,8 +197,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       return;
     }
     if (cleanUser === ADMIN_USERNAME) {
-      setTab('admin');
-      setError('اسم المستخدم Ahmed محجوز لحساب المدير الأساسي. استخدم تبويب «المدير».');
+      setError('اسم المستخدم Ahmed محجوز. إن كنت المالك استخدم تبويب «دخول» لإدخال كلمة المرور.');
       return;
     }
     if (cleanUser && !isValidUsername(cleanUser)) {
@@ -283,8 +244,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
     setNotice(null);
     const cleanUser = sanitizeUsernameInput(username);
     if (cleanUser === ADMIN_USERNAME) {
-      setTab('admin');
-      setError('اسم المستخدم Ahmed محجوز لحساب المدير الأساسي. استخدم تبويب «المدير».');
+      setError('اسم المستخدم Ahmed محجوز. إن كنت المالك استخدم تبويب «دخول» لإدخال كلمة المرور.');
       return;
     }
     if (!isValidUsername(cleanUser)) {
@@ -363,7 +323,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
         </div>
 
         {/* Auth method tabs */}
-        <div className="grid grid-cols-4 gap-1 glass-surface rounded-2xl p-1 text-[11px] font-bold">
+        <div className="grid grid-cols-3 gap-1 glass-surface rounded-2xl p-1 text-xs font-bold">
           <button
             type="button"
             onClick={() => {
@@ -402,21 +362,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
             }`}
           >
             حساب جديد
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setTab('admin');
-              setAdminUsername('Ahmed');
-              setError(null);
-              setNotice(null);
-            }}
-            className={`rounded-xl py-2 transition-colors min-h-[38px] flex items-center justify-center gap-1 ${
-              tab === 'admin' ? 'bg-amber-400 text-slate-950' : 'text-amber-300'
-            }`}
-          >
-            <Crown className="w-3 h-3 shrink-0" />
-            <span>المدير</span>
           </button>
         </div>
 
@@ -635,52 +580,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
             >
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
               <span>تسجيل حساب جديد</span>
-            </button>
-          </form>
-        )}
-        {tab === 'admin' && (
-          <form onSubmit={(e) => void handleAdminSubmit(e)} className="space-y-3">
-            <div className="rounded-2xl bg-amber-500/15 border border-amber-400/30 px-3.5 py-2.5 text-[11px] text-amber-100 leading-relaxed space-y-1">
-              <div className="flex items-center gap-1.5 font-extrabold text-amber-200">
-                <Crown className="w-3.5 h-3.5 shrink-0" />
-                <span>دخول / تفعيل المالك باسم المستخدم فقط</span>
-              </div>
-              <p>
-                غير مربوط بأي إيميل Gmail. لحماية حسابك لم نضع أي كلمة سر داخل الكود — اكتب كلمة السر التي تختارها (يفضّل اختيار كلمة سر قوية مختلفة عن أي كلمة سر شاركتها سابقاً). عند أول دخول سيُنشأ الحساب ويُقفل بمعرّفك الدائم، وبعدها يمكنك ربط أي حساب Google من <strong>إعدادات الحساب &gt; الأمان</strong> وتغيير كلمة السر بأمان.
-              </p>
-            </div>
-            <div className="relative">
-              <User className="w-4 h-4 text-amber-300 absolute right-3.5 top-3.5" />
-              <input
-                type="text"
-                required
-                value={adminUsername}
-                onChange={(e) => setAdminUsername(e.target.value)}
-                placeholder="Ahmed"
-                className="w-full bg-white/[0.06] border border-amber-400/30 rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
-                dir="ltr"
-              />
-            </div>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-amber-300 absolute right-3.5 top-3.5" />
-              <input
-                type="password"
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="كلمة مرور المدير (6 أحرف فأكثر)"
-                className="w-full bg-white/[0.06] border border-amber-400/30 rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
-                dir="ltr"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full flex items-center justify-center gap-2 rounded-2xl bg-amber-400 text-slate-950 font-extrabold py-3 text-sm hover:bg-amber-300 min-h-[48px] disabled:opacity-50"
-            >
-              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Crown className="w-4 h-4" />}
-              <span>دخول / تفعيل حساب المدير</span>
             </button>
           </form>
         )}

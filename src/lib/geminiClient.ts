@@ -23,6 +23,8 @@ import {
   type ModelAttemptError,
 } from './modelDiscovery';
 import { buildSiteFileMapPromptText } from './siteCodeStudio';
+import { buildVisionSystemPrompt, normalizeLiveVisionPayload } from './faceVision';
+import type { KnownFace, LiveVisionResult } from '../types';
 
 export function getClientGeminiApiKey(): string {
   const raw = import.meta.env?.VITE_GEMINI_API_KEY;
@@ -619,6 +621,85 @@ ${refParsed ? 'قارن الوجه في اللقطة بالصورة المرجع
 
   const best = pickHighestPriorityError(attempts);
   throw new Error(getFriendlyClientGeminiError(best?.error || new Error('تعذر تحليل لقطة الكاميرا.')));
+}
+
+/**
+ * Direct client-side live vision: compares the current camera frame against enrolled knownFaces
+ * and describes visible objects/people in Egyptian Arabic.
+ */
+export async function describeLiveVisionClient(params: {
+  liveFrame: string;
+  knownFaces: KnownFace[];
+  question?: string;
+}): Promise<LiveVisionResult> {
+  const ai = createClientAi();
+  const liveParsed = parseDataUrl(params.liveFrame);
+  if (!liveParsed) {
+    throw new Error('صورة الكاميرا غير صالحة للتحليل.');
+  }
+
+  const safeKnown = (params.knownFaces || []).slice(0, 6);
+  const systemInstruction = buildVisionSystemPrompt(safeKnown);
+  const parts: Array<Record<string, unknown>> = [];
+
+  for (let i = 0; i < safeKnown.length; i += 1) {
+    const f = safeKnown[i];
+    const parsed = parseDataUrl(f.photoDataUrl);
+    if (!parsed) continue;
+    parts.push({ text: `الصورة المرجعية رقم ${i + 1}: ${f.name}${f.relation ? ` (${f.relation})` : ''}` });
+    parts.push({ inlineData: { data: parsed.data, mimeType: parsed.mimeType } });
+  }
+
+  const cleanQ =
+    params.question?.trim().slice(0, 400) ||
+    'تعرّف على الأشخاص الظاهرين مقارنة بالصور المرجعية، وعدّد الأشياء المرئية في المكان، وأجب باللهجة المصرية.';
+  parts.push({ text: `اللقطة الحالية المباشرة من الكاميرا — سؤال المستخدم: ${cleanQ}` });
+  parts.push({ inlineData: { data: liveParsed.data, mimeType: liveParsed.mimeType } });
+  parts.push({
+    text: `أرجع كائن JSON صارم فقط بالشكل التالي:
+{
+  "people": [{"name": "الاسم أو شخص غير مسجل", "matched": true, "confidence": "high|medium|low", "position": "وسط|يمين|يسار"}],
+  "objects": ["شيء 1", "شيء 2"],
+  "sceneDescription": "وصف دقيق للمشهد باللهجة المصرية",
+  "answer": "إجابة مباشرة وودودة على سؤال المستخدم",
+  "greeting": "تحية قصيرة عند التعرف على شخص معروف أو نص فارغ",
+  "alertLevel": "safe|welcome|warning|alert"
+}`,
+  });
+
+  const { textModels } = await discoverClientModels(ai);
+  const attempts: ModelAttemptError[] = [];
+  for (const model of textModels) {
+    try {
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents: [{ role: 'user', parts }] as never,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+          } as never,
+        }),
+        20000,
+        'LIVE_VISION_DESCRIBE'
+      );
+      const raw = (response.text || '').trim();
+      const cleaned = extractJsonObjectFromText(raw);
+      const parsed = JSON.parse(cleaned) as Record<string, unknown>;
+      return {
+        ...normalizeLiveVisionPayload({ ...parsed, model }),
+        updatedAt: Date.now(),
+      };
+    } catch (err) {
+      attempts.push({ model, error: err });
+      if (isModelUnavailableError(err)) markModelDead(model, err);
+      if (isAuthError(err)) throw new Error(getFriendlyClientGeminiError(err));
+      if (isQuotaError(err)) break;
+    }
+  }
+
+  const best = pickHighestPriorityError(attempts);
+  throw new Error(getFriendlyClientGeminiError(best?.error || new Error('تعذر تحليل الكاميرا الحية حالياً.')));
 }
 
 /**

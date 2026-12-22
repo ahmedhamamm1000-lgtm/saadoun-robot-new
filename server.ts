@@ -35,6 +35,7 @@ import {
   normalizeSafeHttpUrl,
   type PagePreviewMetadata,
 } from './src/lib/webSearch';
+import { buildVisionSystemPrompt, normalizeLiveVisionPayload } from './src/lib/faceVision';
 
 const __filename = (() => {
   try {
@@ -1057,6 +1058,146 @@ app.post('/api/vision/guard', aiRateLimiter, async (req, res) => {
   }
 });
 
+// Live continuous vision: multi-face recognition + room/object description (zero storage on server)
+app.post('/api/vision/describe', aiRateLimiter, async (req, res) => {
+  try {
+    if (!getServerApiKey()) {
+      res.status(503).json({ error: 'مفتاح GEMINI_API_KEY غير متوفر حالياً في بيئة الخادم.' });
+      return;
+    }
+    const { liveFrame, knownFaces, question } = req.body ?? {};
+    const liveImg = parseDataUrlImage(liveFrame);
+    if (!liveImg) {
+      res.status(400).json({ error: 'صورة الكاميرا غير صالحة أو حجمها كبير جداً.' });
+      return;
+    }
+
+    const safeKnown: Array<{ id: string; name: string; relation?: string; photoDataUrl: string; createdAt: number; parsed: { data: string; mimeType: string } }> = [];
+    if (Array.isArray(knownFaces)) {
+      for (const item of knownFaces.slice(0, 6)) {
+        if (!item || typeof item !== 'object') continue;
+        const name = String((item as Record<string, unknown>).name || '').trim().slice(0, 60);
+        const relationRaw = (item as Record<string, unknown>).relation;
+        const relation = typeof relationRaw === 'string' ? relationRaw.trim().slice(0, 60) : undefined;
+        const parsed = parseDataUrlImage((item as Record<string, unknown>).photoDataUrl);
+        if (!name || !parsed) continue;
+        safeKnown.push({
+          id: String((item as Record<string, unknown>).id || `kf_${safeKnown.length}`),
+          name,
+          relation,
+          photoDataUrl: String((item as Record<string, unknown>).photoDataUrl),
+          createdAt: Date.now(),
+          parsed,
+        });
+      }
+    }
+
+    const cleanQuestion =
+      typeof question === 'string' && question.trim()
+        ? question.trim().slice(0, 400)
+        : 'تعرّف على أي شخص ظاهر أمام الكاميرا مقارنة بالصور المرجعية إن وجدت، وعدّد أهم الأشياء التي تراها في المكان، وأجب بإيجاز باللهجة المصرية.';
+
+    const systemInstruction = buildVisionSystemPrompt(safeKnown);
+
+    const interactionInput: Array<Record<string, unknown>> = [];
+    const stdParts: Array<Record<string, unknown>> = [];
+
+    for (let i = 0; i < safeKnown.length; i += 1) {
+      const f = safeKnown[i];
+      const label = `الصورة المرجعية رقم ${i + 1}: ${f.name}${f.relation ? ` (${f.relation})` : ''}`;
+      interactionInput.push({ type: 'text', text: label });
+      interactionInput.push({ type: 'image', mime_type: f.parsed.mimeType, data: f.parsed.data });
+      stdParts.push({ text: label });
+      stdParts.push({ inlineData: { data: f.parsed.data, mimeType: f.parsed.mimeType } });
+    }
+
+    const liveLabel = `اللقطة الحالية المباشرة من الكاميرا — سؤال المستخدم: ${cleanQuestion}`;
+    interactionInput.push({ type: 'text', text: liveLabel });
+    interactionInput.push({ type: 'image', mime_type: liveImg.mimeType, data: liveImg.data });
+    stdParts.push({ text: liveLabel });
+    stdParts.push({ inlineData: { data: liveImg.data, mimeType: liveImg.mimeType } });
+
+    const visionSchema = {
+      type: 'object',
+      properties: {
+        people: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string' },
+              matched: { type: 'boolean' },
+              confidence: { type: 'string', enum: ['high', 'medium', 'low'] },
+              position: { type: 'string' },
+            },
+            required: ['name', 'matched', 'confidence'],
+          },
+        },
+        objects: { type: 'array', items: { type: 'string' } },
+        sceneDescription: { type: 'string' },
+        answer: { type: 'string' },
+        greeting: { type: 'string' },
+        alertLevel: { type: 'string', enum: ['safe', 'welcome', 'warning', 'alert'] },
+      },
+      required: ['people', 'objects', 'sceneDescription', 'answer', 'greeting', 'alertLevel'],
+    };
+
+    const runStandardVision = async () => {
+      const response = await getStandardAi().models.generateContent({
+        model: TEXT_CHAT_MODEL,
+        contents: [{ role: 'user', parts: stdParts }] as never,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+        } as never,
+      });
+      return { raw: response.text?.trim() || '{}', model: TEXT_CHAT_MODEL };
+    };
+
+    let rawJson = '{}';
+    let usedModel = CHAT_MODEL;
+
+    if (IS_VERCEL) {
+      const std = await runStandardVision();
+      rawJson = std.raw;
+      usedModel = std.model;
+    } else {
+      try {
+        const interaction = await getAi().interactions.create({
+          model: CHAT_MODEL,
+          input: interactionInput as never,
+          system_instruction: systemInstruction,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: visionSchema as never,
+          },
+          store: false,
+        });
+        rawJson = interaction.output_text?.trim() || '{}';
+      } catch (primaryErr) {
+        console.warn('[/api/vision/describe primary fallback]', primaryErr instanceof Error ? primaryErr.message : primaryErr);
+        const std = await runStandardVision();
+        rawJson = std.raw;
+        usedModel = std.model;
+      }
+    }
+
+    let parsedObj: Record<string, unknown> = {};
+    try {
+      parsedObj = JSON.parse(rawJson.replace(/^```json\s*/i, '').replace(/```\s*$/, '').trim()) as Record<string, unknown>;
+    } catch {
+      parsedObj = { sceneDescription: rawJson.slice(0, 400), answer: rawJson.slice(0, 500) };
+    }
+    const normalized = normalizeLiveVisionPayload({ ...parsedObj, model: usedModel });
+    res.json({ ...normalized, updatedAt: Date.now() });
+  } catch (err) {
+    console.error('[/api/vision/describe error]', err instanceof Error ? err.message : 'unknown');
+    const friendly = getFriendlyGeminiError(err);
+    res.status(friendly.status).json({ error: friendly.message, code: friendly.code });
+  }
+});
+
 // Explicit user-triggered Live Google API Diagnostics (quota/cost warning confirmed on client)
 app.post('/api/diagnostics/live', diagRateLimiter, async (req, res) => {
   const { target, confirmedCostWarning } = req.body ?? {};
@@ -1374,9 +1515,21 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     const staticDir = fs.existsSync(distDir) ? distDir : __dirname;
-    app.use(express.static(staticDir));
+    app.use(
+      express.static(staticDir, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (base === 'index.html' || base === 'sw.js') {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          }
+        },
+      })
+    );
     app.get('*', (req, res, next) => {
       if (req.path.startsWith('/api/') || req.path.startsWith('/ws/')) { next(); return; }
+      res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       res.sendFile(path.join(staticDir, 'index.html'));
     });
   }

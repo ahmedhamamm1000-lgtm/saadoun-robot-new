@@ -288,6 +288,21 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "username", "createdAt"]
+    },
+    "KnownFace": {
+      "title": "KnownFace",
+      "description": "Private enrolled person face snapshot and name for opt-in camera recognition belonging strictly to a single user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 60 },
+        "relation": { "type": "string", "maxLength": 60 },
+        "photoDataUrl": { "type": "string", "maxLength": 180000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerId", "name", "photoDataUrl", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -304,6 +319,7 @@
     "/users/{userId}/conversations/{convId}": { "schema": { "$ref": "Conversation" } },
     "/users/{userId}/conversations/{convId}/messages/{msgId}": { "schema": { "$ref": "Message" } },
     "/users/{userId}/guardLogs/{logId}": { "schema": { "$ref": "GuardLog" } },
+    "/users/{userId}/knownFaces/{faceId}": { "schema": { "$ref": "KnownFace" } },
     "/settings/{settingId}": { "schema": { "$ref": "GlobalSettings" } },
     "/admins/{adminUid}": { "schema": { "$ref": "AdminGrant" } },
     "/ownerLock/{lockId}": { "schema": { "$ref": "OwnerLock" } }

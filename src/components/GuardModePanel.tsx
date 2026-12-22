@@ -1,241 +1,308 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, CameraOff, ScanFace, Upload, Trash2, Loader2, Eye, ShieldAlert } from 'lucide-react';
-import { GuardEvent } from '../types';
-import { analyzeCameraFrameClient, isClientGeminiConfigured } from '../lib/geminiClient';
-import { safeReadApiJson } from '../lib/geminiHelpers';
-import { ConfirmDialog } from './ConfirmDialog';
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  Camera,
+  CameraOff,
+  Eye,
+  Loader2,
+  RefreshCw,
+  ScanFace,
+  Sparkles,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import type { GuardEvent, KnownFace, LiveVisionResult } from '../types';
+import { compressFacePhoto } from '../lib/faceVision';
+
+interface FaceDetectorBox {
+  boundingBox: { x: number; y: number; width: number; height: number };
+}
+
+interface NativeFaceDetector {
+  detect(input: HTMLVideoElement): Promise<FaceDetectorBox[]>;
+}
+
+declare global {
+  interface Window {
+    FaceDetector?: new (opts?: { fastMode?: boolean; maxDetectedFaces?: number }) => NativeFaceDetector;
+  }
+}
 
 interface GuardModePanelProps {
   guardLogs: GuardEvent[];
-  referencePhoto: string | null;
-  rememberCameraPreviewOpen: boolean;
-  localFaceRecognitionOptIn: boolean;
-  onChangeRememberCamera: (val: boolean) => void;
-  onChangeLocalFaceOptIn: (val: boolean) => void;
-  onSaveReferencePhoto: (dataUrl: string | null) => void;
-  onGuardEvent: (event: GuardEvent, speakGreeting?: boolean) => void;
-  onMoodChange: (mood: 'happy' | 'alert' | 'idle' | 'thinking') => void;
-  onReportError?: (msg: string) => void;
+  knownFaces: KnownFace[];
+  cameraActive: boolean;
+  facingMode: 'user' | 'environment';
+  autoScanEnabled: boolean;
+  autoGreetEnabled: boolean;
+  scanIntervalSec: number;
+  isAnalyzing: boolean;
+  latestResult: LiveVisionResult | null;
+  error: string | null;
+  onStartCamera: () => Promise<boolean>;
+  onStopCamera: () => void;
+  onSwitchFacing: () => Promise<void>;
+  onAttachVideo: (el: HTMLVideoElement | null) => void;
+  onCaptureFrame: (maxWidth?: number, quality?: number) => string | null;
+  onAnalyzeNow: (question?: string) => Promise<LiveVisionResult | null>;
+  onToggleAutoScan: (val: boolean) => void;
+  onToggleAutoGreet: (val: boolean) => void;
+  onChangeScanInterval: (sec: number) => void;
+  onAddKnownFace: (face: Omit<KnownFace, 'id' | 'createdAt'>) => Promise<void>;
+  onDeleteKnownFace: (id: string) => Promise<void>;
+  onAskQuestionInChat?: (question: string) => void;
 }
 
 export const GuardModePanel: React.FC<GuardModePanelProps> = ({
   guardLogs,
-  referencePhoto,
-  rememberCameraPreviewOpen,
-  localFaceRecognitionOptIn,
-  onChangeRememberCamera,
-  onChangeLocalFaceOptIn,
-  onSaveReferencePhoto,
-  onGuardEvent,
-  onMoodChange,
-  onReportError,
+  knownFaces,
+  cameraActive,
+  facingMode,
+  autoScanEnabled,
+  autoGreetEnabled,
+  scanIntervalSec,
+  isAnalyzing,
+  latestResult,
+  error,
+  onStartCamera,
+  onStopCamera,
+  onSwitchFacing,
+  onAttachVideo,
+  onCaptureFrame,
+  onAnalyzeNow,
+  onToggleAutoScan,
+  onToggleAutoGreet,
+  onChangeScanInterval,
+  onAddKnownFace,
+  onDeleteKnownFace,
+  onAskQuestionInChat,
 }) => {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const overlayRef = useRef<HTMLCanvasElement | null>(null);
 
-  const [cameraActive, setCameraActive] = useState(false);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [showAnalyzeConfirm, setShowAnalyzeConfirm] = useState(false);
-  const [showFaceConsentConfirm, setShowFaceConsentConfirm] = useState(false);
-  const [lastResult, setLastResult] = useState<{
-    greeting: string;
-    description: string;
-    alertLevel: 'safe' | 'welcome' | 'warning' | 'alert';
-    isDeveloper: boolean;
-  } | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [newName, setNewName] = useState('');
+  const [newRelation, setNewRelation] = useState('');
+  const [savingFace, setSavingFace] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [saveNotice, setSaveNotice] = useState<string | null>(null);
+  const [detectedCount, setDetectedCount] = useState(0);
 
-  const stopCamera = useCallback(() => {
-    if (streamRef.current) {
-      for (const t of streamRef.current.getTracks()) t.stop();
-      streamRef.current = null;
-    }
-    if (videoRef.current) videoRef.current.srcObject = null;
-    setCameraActive(false);
-  }, []);
-
-  const startCamera = useCallback(async () => {
-    setError(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
-        audio: false,
-      });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        await videoRef.current.play();
-      }
-      setCameraActive(true);
-    } catch {
-      const msg = 'تعذر تشغيل الكاميرا. اسمح بالوصول من إعدادات المتصفح عند الحاجة (لا يتم التشغيل تلقائياً دون موافقة).';
-      setError(msg);
-      onReportError?.(msg);
-    }
-  }, [onReportError]);
-
-  const captureDataUrl = useCallback((maxWidth = 480): string | null => {
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    if (!video || !canvas || video.videoWidth === 0) return null;
-    const scale = Math.min(1, maxWidth / video.videoWidth);
-    canvas.width = Math.round(video.videoWidth * scale);
-    canvas.height = Math.round(video.videoHeight * scale);
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', 0.78);
-  }, []);
-
-  // Only invoked AFTER explicit user confirmation inside ConfirmDialog
-  const analyzeCurrentFrameConfirmed = useCallback(async () => {
-    setShowAnalyzeConfirm(false);
-    const frame = captureDataUrl(480);
-    if (!frame || isAnalyzing) return;
-    setIsAnalyzing(true);
-    onMoodChange('thinking');
-    setError(null);
-    try {
-      let data: {
-        greeting?: string;
-        description?: string;
-        alertLevel?: string;
-        isDeveloper?: boolean;
-        recognized?: boolean;
-      } | null = null;
-
-      if (isClientGeminiConfigured()) {
-        try {
-          data = await analyzeCameraFrameClient({
-            liveFrame: frame,
-            referenceFrame: localFaceRecognitionOptIn ? referencePhoto : null,
-            guardActive: false,
-          });
-        } catch (clientErr) {
-          // Only fall back to /api/vision/guard if server might be configured
-          try {
-            const res = await fetch('/api/vision/guard', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                liveFrame: frame,
-                referenceFrame: localFaceRecognitionOptIn ? referencePhoto : null,
-                guardActive: false,
-                consentAccepted: true,
-              }),
-            });
-            data = await safeReadApiJson(res, 'تعذر تحليل اللقطة.');
-          } catch {
-            throw clientErr;
-          }
-        }
-      } else {
-        const res = await fetch('/api/vision/guard', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            liveFrame: frame,
-            referenceFrame: localFaceRecognitionOptIn ? referencePhoto : null,
-            guardActive: false,
-            consentAccepted: true,
-          }),
-        });
-        data = await safeReadApiJson(res, 'تعذر تحليل اللقطة.');
-      }
-
-      const result = {
-        greeting: String(data?.greeting || ''),
-        description: String(data?.description || ''),
-        alertLevel:
-          data?.alertLevel === 'welcome' || data?.alertLevel === 'warning' || data?.alertLevel === 'alert'
-            ? data.alertLevel
-            : 'safe',
-        isDeveloper: Boolean(data?.isDeveloper),
-      } as const;
-      setLastResult(result);
-      if (result.alertLevel === 'alert' || result.alertLevel === 'warning') onMoodChange('alert');
-      else if (result.isDeveloper || result.alertLevel === 'welcome') onMoodChange('happy');
-      else onMoodChange('idle');
-      onGuardEvent(
-        {
-          id: `guard_${Date.now()}`,
-          recognized: Boolean(data?.recognized),
-          isDeveloper: result.isDeveloper,
-          alertLevel: result.alertLevel,
-          summary: result.greeting || result.description,
-          createdAt: Date.now(),
-        },
-        false
-      );
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'حصلت مشكلة أثناء تحليل اللقطة.';
-      setError(msg);
-      onReportError?.(msg);
-      onMoodChange('idle');
-    } finally {
-      setIsAnalyzing(false);
-    }
-  }, [captureDataUrl, isAnalyzing, localFaceRecognitionOptIn, onGuardEvent, onMoodChange, onReportError, referencePhoto]);
-
-  useEffect(() => () => stopCamera(), [stopCamera]);
-
-  const handleUploadReference = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!localFaceRecognitionOptIn) return;
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const c = document.createElement('canvas');
-        const max = 420;
-        const scale = Math.min(1, max / Math.max(img.width, img.height));
-        c.width = Math.round(img.width * scale);
-        c.height = Math.round(img.height * scale);
-        c.getContext('2d')?.drawImage(img, 0, 0, c.width, c.height);
-        onSaveReferencePhoto(c.toDataURL('image/jpeg', 0.8));
-      };
-      img.onerror = () => {
-        setError('تعذر قراءة الصورة المرجعية المختارة.');
-      };
-      img.src = String(reader.result);
+  // Attach shared live stream to visible video element
+  useEffect(() => {
+    onAttachVideo(videoRef.current);
+    return () => {
+      onAttachVideo(null);
     };
-    reader.onerror = () => {
-      setError('تعذر تحميل الملف المرجعي.');
+  }, [onAttachVideo, cameraActive]);
+
+  // Real-time on-device face bounding boxes using native browser FaceDetector API when available
+  useEffect(() => {
+    if (!cameraActive) {
+      setDetectedCount(0);
+      const canvas = overlayRef.current;
+      if (canvas) {
+        const ctx = canvas.getContext('2d');
+        ctx?.clearRect(0, 0, canvas.width, canvas.height);
+      }
+      return;
+    }
+
+    const DetectorCtor = typeof window !== 'undefined' ? window.FaceDetector : undefined;
+    if (!DetectorCtor) return;
+
+    let detector: NativeFaceDetector | null = null;
+    try {
+      detector = new DetectorCtor({ fastMode: true, maxDetectedFaces: 5 });
+    } catch {
+      return;
+    }
+
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      if (cancelled || !detector) return;
+      const video = videoRef.current;
+      const canvas = overlayRef.current;
+      if (!video || !canvas || video.videoWidth === 0 || video.videoHeight === 0) return;
+
+      if (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight) {
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      try {
+        const faces = await detector.detect(video);
+        if (cancelled) return;
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        setDetectedCount(faces.length);
+
+        const matchedNames = (latestResult?.people || []).filter((p) => p.matched).map((p) => p.name);
+        faces.forEach((face, idx) => {
+          const { x, y, width, height } = face.boundingBox;
+          const isMirrored = facingMode === 'user';
+          const drawX = isMirrored ? canvas.width - (x + width) : x;
+          const label = matchedNames[idx] || (latestResult?.people[idx]?.name ?? 'وجه مرصود');
+          const matched = Boolean(matchedNames[idx]);
+
+          ctx.strokeStyle = matched ? '#34d399' : '#38bdf8';
+          ctx.lineWidth = 3;
+          const c = Math.min(24, width * 0.22, height * 0.22);
+
+          // Crisp corner brackets
+          ctx.beginPath();
+          ctx.moveTo(drawX, y + c); ctx.lineTo(drawX, y); ctx.lineTo(drawX + c, y);
+          ctx.moveTo(drawX + width - c, y); ctx.lineTo(drawX + width, y); ctx.lineTo(drawX + width, y + c);
+          ctx.moveTo(drawX, y + height - c); ctx.lineTo(drawX, y + height); ctx.lineTo(drawX + c, y + height);
+          ctx.moveTo(drawX + width - c, y + height); ctx.lineTo(drawX + width, y + height); ctx.lineTo(drawX + width, y + height - c);
+          ctx.stroke();
+
+          ctx.font = 'bold 16px Cairo, sans-serif';
+          const textWidth = ctx.measureText(label).width;
+          const boxW = textWidth + 18;
+          const boxH = 26;
+          const tagY = Math.max(4, y - boxH - 6);
+          ctx.fillStyle = matched ? 'rgba(6, 78, 59, 0.85)' : 'rgba(15, 23, 42, 0.85)';
+          ctx.fillRect(drawX, tagY, boxW, boxH);
+          ctx.fillStyle = matched ? '#a7f3d0' : '#bae6fd';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, drawX + 9, tagY + boxH / 2);
+        });
+      } catch {
+        // Ignore transient detector frame error
+      }
+    }, 320);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [cameraActive, facingMode, latestResult]);
+
+  const handleEnrollFromCamera = async () => {
+    setLocalError(null);
+    setSaveNotice(null);
+    const cleanName = newName.trim().slice(0, 60);
+    if (!cleanName) {
+      setLocalError('اكتب اسم الشخص الأول قبل حفظ الوجه.');
+      return;
+    }
+    if (knownFaces.length >= 12) {
+      setLocalError('وصلت للحد الأقصى (12 شخص). احذف شخصاً قديماً أولاً.');
+      return;
+    }
+    const rawFrame = onCaptureFrame(380, 0.82);
+    if (!rawFrame) {
+      setLocalError('شغّل الكاميرا الأول عشان ألتقط صورة واضحة للوجه.');
+      return;
+    }
+    setSavingFace(true);
+    try {
+      const compressed = await compressFacePhoto(rawFrame, 300, 0.78);
+      await onAddKnownFace({
+        name: cleanName,
+        relation: newRelation.trim().slice(0, 60) || undefined,
+        photoDataUrl: compressed,
+      });
+      setNewName('');
+      setNewRelation('');
+      setSaveNotice(`تم حفظ وجه "${cleanName}" بنجاح! هتعرف عليه دايماً.`);
+      if (cameraActive) {
+        void onAnalyzeNow('تأكد إنك شايف الشخص الجديد اللي اتسجل وحيّيه باسمه!');
+      }
+    } catch {
+      setLocalError('تعذر حفظ الوجه حالياً. حاول مرة تانية.');
+    } finally {
+      setSavingFace(false);
+    }
+  };
+
+  const handleEnrollFromFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setLocalError(null);
+    setSaveNotice(null);
+    const cleanName = newName.trim().slice(0, 60);
+    if (!cleanName) {
+      setLocalError('اكتب اسم الشخص في الخانة الأول قبل رفع الصورة.');
+      return;
+    }
+    if (knownFaces.length >= 12) {
+      setLocalError('وصلت للحد الأقصى (12 شخص). احذف شخصاً قديماً أولاً.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      setSavingFace(true);
+      try {
+        const compressed = await compressFacePhoto(String(reader.result), 300, 0.78);
+        await onAddKnownFace({
+          name: cleanName,
+          relation: newRelation.trim().slice(0, 60) || undefined,
+          photoDataUrl: compressed,
+        });
+        setNewName('');
+        setNewRelation('');
+        setSaveNotice(`تم حفظ صورة "${cleanName}" بنجاح!`);
+      } catch {
+        setLocalError('تعذر قراءة الصورة المختارة.');
+      } finally {
+        setSavingFace(false);
+      }
     };
     reader.readAsDataURL(file);
   };
 
+  const matchedPeople = (latestResult?.people || []).filter((p) => p.matched);
+  const unknownPeople = (latestResult?.people || []).filter((p) => !p.matched);
+
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-[1.35fr_0.9fr] gap-4">
+    <div className="grid grid-cols-1 lg:grid-cols-[1.4fr_0.95fr] gap-4">
+      {/* Live Camera & Scene Recognition */}
       <div className="glass-panel rounded-3xl p-5 flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h2 className="text-base font-bold text-slate-100">الكاميرا وتحليل المشهد عند الطلب</h2>
+            <h2 className="text-base font-bold text-slate-100">الرؤية الحية والتعرف على الأوجه والأشياء</h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              لا تُشغّل الكاميرا تلقائياً ولا تُرفع أي صورة إلى Google إلا بعد موافقتك الصريحة على لقطة واحدة فقط.
+              تبقى الكاميرا مفتوحة وتتابع الأشخاص والأشياء حتى لو انتقلت لتبويب الدردشة أو الوجه.
             </p>
           </div>
-          {!cameraActive ? (
-            <button
-              type="button"
-              onClick={() => void startCamera()}
-              className="flex items-center gap-2 rounded-xl bg-sky-400 text-slate-950 font-bold px-4 py-2 text-xs hover:bg-sky-300 transition-colors min-h-[42px]"
-            >
-              <Camera className="w-4 h-4" />
-              <span>تشغيل المعاينة</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={stopCamera}
-              className="glass-button flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold text-red-300 border-red-400/30 hover:bg-red-500/15 min-h-[42px]"
-            >
-              <CameraOff className="w-4 h-4" />
-              <span>إيقاف الكاميرا</span>
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {cameraActive && (
+              <button
+                type="button"
+                onClick={() => void onSwitchFacing()}
+                className="glass-button flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-slate-200 min-h-[40px]"
+                title="تبديل الكاميرا الأمامية / الخلفية"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">{facingMode === 'user' ? 'الخلفية' : 'الأمامية'}</span>
+              </button>
+            )}
+            {!cameraActive ? (
+              <button
+                type="button"
+                onClick={() => void onStartCamera()}
+                className="flex items-center gap-2 rounded-xl bg-sky-400 text-slate-950 font-bold px-4 py-2 text-xs hover:bg-sky-300 transition-colors min-h-[40px]"
+              >
+                <Camera className="w-4 h-4" />
+                <span>تشغيل الكاميرا المستمرة</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onStopCamera}
+                className="glass-button flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold text-red-300 border-red-400/30 hover:bg-red-500/15 min-h-[40px]"
+              >
+                <CameraOff className="w-4 h-4" />
+                <span>إيقاف الكاميرا</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="relative aspect-[4/3] sm:aspect-[16/10] w-full rounded-2xl overflow-hidden bg-slate-950/90 border border-white/10">
@@ -243,148 +310,274 @@ export const GuardModePanel: React.FC<GuardModePanelProps> = ({
             ref={videoRef}
             playsInline
             muted
-            className={`w-full h-full object-cover scale-x-[-1] ${cameraActive ? 'opacity-100' : 'opacity-0'}`}
+            autoPlay
+            className={`w-full h-full object-cover ${facingMode === 'user' ? 'scale-x-[-1]' : ''} ${cameraActive ? 'opacity-100' : 'opacity-0'}`}
           />
-          <canvas ref={canvasRef} className="hidden" />
+          <canvas
+            ref={overlayRef}
+            className="absolute inset-0 w-full h-full pointer-events-none object-cover"
+          />
+
           {!cameraActive && (
             <div className="absolute inset-0 flex flex-col items-center justify-center text-center p-6">
-              <Eye className="w-12 h-12 text-slate-500 mb-3" />
-              <p className="text-sm font-semibold text-slate-200">المعاينة متوقفة افتراضياً</p>
-              <p className="text-xs text-slate-400 mt-1">
-                اضغط «تشغيل المعاينة» لفتح الكاميرا محلياً داخل المتصفح فقط.
+              <Eye className="w-12 h-12 text-sky-400/70 mb-3" />
+              <p className="text-sm font-bold text-slate-100">الكاميرا جاهزة للتشغيل المستمر</p>
+              <p className="text-xs text-slate-400 mt-1 max-w-sm">
+                اضغط «تشغيل الكاميرا المستمرة» علشان سعدون يفتح عينه ويتعرف عليك وعلى أي شخص والأشياء اللي في المكان طول الوقت.
               </p>
             </div>
           )}
+
           {cameraActive && (
-            <div className="absolute top-3 right-3 left-3 flex items-center justify-between gap-2 text-[11px] font-semibold">
-              <span className="glass-surface rounded-xl px-3 py-1.5 text-slate-100">
-                معاينة محلية فقط — لا يوجد إرسال تلقائي
-              </span>
-            </div>
+            <>
+              <div className="absolute top-3 right-3 left-3 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold">
+                <span className="flex items-center gap-1.5 rounded-xl bg-slate-950/75 border border-emerald-400/40 px-3 py-1.5 text-emerald-200 backdrop-blur-md">
+                  <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                  <span>{isAnalyzing ? 'جاري التحليل الآن...' : 'الكاميرا نشطة مستمرة'}</span>
+                </span>
+                {detectedCount > 0 && (
+                  <span className="rounded-xl bg-slate-950/75 border border-sky-400/40 px-2.5 py-1.5 text-sky-200 backdrop-blur-md">
+                    {detectedCount} وجه في الكادر
+                  </span>
+                )}
+              </div>
+
+              {(matchedPeople.length > 0 || unknownPeople.length > 0) && (
+                <div className="absolute bottom-3 right-3 left-3 flex flex-wrap gap-2">
+                  {matchedPeople.map((p, i) => (
+                    <span
+                      key={`${p.name}_${i}`}
+                      className="rounded-xl bg-emerald-950/85 border border-emerald-400/50 px-3 py-1.5 text-xs font-extrabold text-emerald-200 backdrop-blur-md"
+                    >
+                      {p.name}
+                    </span>
+                  ))}
+                  {unknownPeople.map((_, i) => (
+                    <span
+                      key={`unk_${i}`}
+                      className="rounded-xl bg-amber-950/85 border border-amber-400/50 px-3 py-1.5 text-xs font-bold text-amber-200 backdrop-blur-md"
+                    >
+                      شخص غير مسجل
+                    </span>
+                  ))}
+                </div>
+              )}
+            </>
           )}
         </div>
 
-        {error && (
+        {(error || localError) && (
           <div className="rounded-2xl bg-red-500/15 border border-red-400/30 px-4 py-3 text-xs text-red-200">
-            {error}
+            {error || localError}
+          </div>
+        )}
+        {saveNotice && (
+          <div className="rounded-2xl bg-emerald-500/15 border border-emerald-400/30 px-4 py-3 text-xs text-emerald-200">
+            {saveNotice}
           </div>
         )}
 
-        <div className="flex flex-col sm:flex-row gap-3">
+        {/* Instant Vision Questions */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <button
             type="button"
             disabled={!cameraActive || isAnalyzing}
-            onClick={() => setShowAnalyzeConfirm(true)}
-            className="flex-1 flex items-center justify-center gap-2 rounded-2xl bg-sky-500/20 border border-sky-400/35 text-sky-200 py-3 text-sm font-bold hover:bg-sky-500/30 transition-colors min-h-[48px] disabled:opacity-40"
+            onClick={() => void onAnalyzeNow('أنا مين؟ ومين الأشخاص اللي قدامك دلوقتي؟')}
+            className="flex items-center justify-center gap-2 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 py-3 px-4 text-sm font-bold hover:bg-emerald-500/30 transition-colors min-h-[46px] disabled:opacity-40"
           >
             {isAnalyzing ? <Loader2 className="w-4 h-4 animate-spin" /> : <ScanFace className="w-4 h-4" />}
-            <span>حلّل المشهد الآن</span>
+            <span>أنا مين / مين قدامي؟</span>
           </button>
           <button
             type="button"
-            disabled={!cameraActive}
-            onClick={stopCamera}
-            className="glass-button rounded-2xl px-5 py-3 text-xs font-semibold text-slate-200 min-h-[48px] disabled:opacity-40"
+            disabled={!cameraActive || isAnalyzing}
+            onClick={() => void onAnalyzeNow('إيه اللي أنت شايفه قدامك دلوقتي في المكان بالتفصيل؟')}
+            className="flex items-center justify-center gap-2 rounded-2xl bg-sky-500/20 border border-sky-400/40 text-sky-200 py-3 px-4 text-sm font-bold hover:bg-sky-500/30 transition-colors min-h-[46px] disabled:opacity-40"
           >
-            إيقاف فوري
+            {isAnalyzing ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
+            <span>إيه اللي أنت شايفه؟</span>
           </button>
         </div>
 
-        <label className="flex items-start justify-between gap-3 glass-surface rounded-2xl px-4 py-3 cursor-pointer">
-          <span className="text-xs text-slate-300 leading-relaxed">
-            تذكر تفضيل فتح المعاينة محلياً عند زيارة هذا القسم (لا يتجاوز إذن المتصفح ولا يشغّل التحليل أو الرفع التلقائي)
-          </span>
-          <input
-            type="checkbox"
-            checked={rememberCameraPreviewOpen}
-            onChange={(e) => onChangeRememberCamera(e.target.checked)}
-            className="w-4 h-4 mt-0.5 accent-sky-400 shrink-0"
-          />
-        </label>
+        {/* Continuous Vision Controls */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+          <button
+            type="button"
+            onClick={() => onToggleAutoScan(!autoScanEnabled)}
+            className={`rounded-2xl px-3 py-2.5 font-semibold border transition-colors min-h-[42px] flex items-center justify-center gap-1.5 ${
+              autoScanEnabled
+                ? 'bg-sky-500/20 border-sky-400/40 text-sky-200'
+                : 'glass-surface border-white/10 text-slate-400'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" />
+            <span>{autoScanEnabled ? 'التعرف التلقائي: شغال' : 'التعرف التلقائي: موقوف'}</span>
+          </button>
 
-        {lastResult && (
-          <div className="rounded-2xl p-4 glass-surface border border-sky-400/25">
-            <div className="text-sm font-bold text-slate-100">{lastResult.greeting}</div>
-            <p className="text-xs text-slate-300 mt-1 leading-relaxed">{lastResult.description}</p>
-            <p className="text-[11px] text-slate-400 mt-2">
-              تم تحليل لقطة واحدة فقط عبر Google Gemini Vision ولم يتم تخزين الصورة بعد التحليل.
-            </p>
+          <button
+            type="button"
+            onClick={() => onToggleAutoGreet(!autoGreetEnabled)}
+            className={`rounded-2xl px-3 py-2.5 font-semibold border transition-colors min-h-[42px] flex items-center justify-center gap-1.5 ${
+              autoGreetEnabled
+                ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+                : 'glass-surface border-white/10 text-slate-400'
+            }`}
+          >
+            {autoGreetEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            <span>{autoGreetEnabled ? 'ترحيب صوتي: شغال' : 'ترحيب صوتي: صامت'}</span>
+          </button>
+
+          <div className="glass-surface rounded-2xl px-3 py-2 flex items-center justify-between gap-2 min-h-[42px]">
+            <span className="text-slate-300 font-semibold">الفحص كل:</span>
+            <select
+              value={scanIntervalSec}
+              onChange={(e) => onChangeScanInterval(Number(e.target.value))}
+              className="bg-slate-900/70 border border-white/15 rounded-lg px-2 py-1 text-xs text-slate-100"
+            >
+              <option value={5}>5 ثوانٍ</option>
+              <option value={8}>8 ثوانٍ</option>
+              <option value={15}>15 ثانية</option>
+              <option value={25}>25 ثانية</option>
+            </select>
+          </div>
+        </div>
+
+        {/* Live Result Card */}
+        {latestResult && (
+          <div className="rounded-2xl p-4 glass-surface border border-sky-400/25 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-sm font-bold text-slate-100">
+                {latestResult.greeting || 'تحليل المشهد المباشر'}
+              </div>
+              <span className="text-[11px] text-slate-400 tabular-nums">
+                {new Date(latestResult.updatedAt).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              </span>
+            </div>
+            <p className="text-xs text-slate-200 leading-relaxed">{latestResult.answer || latestResult.sceneDescription}</p>
+            {latestResult.objects.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-[11px] font-bold text-slate-400">الأشياء المرصودة:</span>
+                {latestResult.objects.map((obj, idx) => (
+                  <span
+                    key={`${obj}_${idx}`}
+                    className="rounded-lg bg-white/[0.06] border border-white/10 px-2 py-0.5 text-[11px] text-sky-200"
+                  >
+                    {obj}
+                  </span>
+                ))}
+              </div>
+            )}
+            {onAskQuestionInChat && (
+              <button
+                type="button"
+                onClick={() => onAskQuestionInChat('إيه اللي أنت شايفه في الكاميرا دلوقتي؟')}
+                className="text-[11px] font-bold text-sky-300 hover:underline pt-1"
+              >
+                اسألني في الدردشة عن المشهد الحالي ←
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {/* Optional Local Face Reference (disabled by default) */}
+      {/* Known Faces Registry + Recent Log */}
       <div className="flex flex-col gap-4">
         <div className="glass-panel rounded-3xl p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
-              <h3 className="text-sm font-bold text-slate-100">مقارنة وجه مرجعية (معطّلة افتراضياً)</h3>
+              <Users className="w-4 h-4 text-emerald-300 shrink-0" />
+              <h3 className="text-sm font-bold text-slate-100">الأشخاص المسجلون ({knownFaces.length}/12)</h3>
             </div>
-            <button
-              type="button"
-              onClick={() => {
-                if (!localFaceRecognitionOptIn) setShowFaceConsentConfirm(true);
-                else onChangeLocalFaceOptIn(false);
-              }}
-              className={`rounded-xl px-3 py-1.5 text-xs font-bold min-h-[36px] ${
-                localFaceRecognitionOptIn
-                  ? 'bg-amber-500/20 border border-amber-400/35 text-amber-300'
-                  : 'glass-button text-slate-300'
-              }`}
-            >
-              {localFaceRecognitionOptIn ? 'تعطيل الآن' : 'تفعيل اختياري'}
-            </button>
           </div>
-
           <p className="text-xs text-slate-400 leading-relaxed">
-            هذه الميزة معطّلة افتراضياً حمايةً للخصوصية. لا تُستخدم أبداً لتسجيل الدخول أو اتخاذ قرارات أمنية أو حساسة.
+            سجّل نفسك أو أصحابك بالاسم؛ كل ما تظهروا أمام الكاميرا سعدون هيتعرف عليكم ويعرف يقول اسم كل واحد لو سألته «أنا مين؟».
           </p>
 
-          {localFaceRecognitionOptIn && (
-            <div className="flex items-center gap-4 pt-2 border-t border-white/10">
-              <div className="w-16 h-16 rounded-2xl overflow-hidden glass-surface shrink-0 flex items-center justify-center text-slate-500">
-                {referencePhoto ? (
-                  <img src={referencePhoto} alt="صورة مرجعية اختيارية" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
-                ) : (
-                  <ScanFace className="w-7 h-7" />
-                )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <input
+              type="text"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="الاسم (مثلاً: أحمد)"
+              maxLength={60}
+              className="w-full bg-white/[0.06] border border-white/[0.12] rounded-xl px-3 py-2.5 text-xs text-slate-100 min-h-[40px]"
+            />
+            <input
+              type="text"
+              value={newRelation}
+              onChange={(e) => setNewRelation(e.target.value)}
+              placeholder="الوصف (مثلاً: المالك / صديق)"
+              maxLength={60}
+              className="w-full bg-white/[0.06] border border-white/[0.12] rounded-xl px-3 py-2.5 text-xs text-slate-100 min-h-[40px]"
+            />
+          </div>
+
+          <div className="flex flex-col sm:flex-row gap-2">
+            <button
+              type="button"
+              disabled={savingFace || !cameraActive}
+              onClick={() => void handleEnrollFromCamera()}
+              className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-emerald-400 text-slate-950 font-bold px-3 py-2.5 text-xs hover:bg-emerald-300 min-h-[40px] disabled:opacity-40"
+            >
+              {savingFace ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <UserPlus className="w-3.5 h-3.5" />}
+              <span>حفظ الوجه من الكاميرا</span>
+            </button>
+            <label className="glass-button flex items-center justify-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-semibold text-slate-100 cursor-pointer min-h-[40px]">
+              <Upload className="w-3.5 h-3.5" />
+              <span>رفع صورة</span>
+              <input type="file" accept="image/*" onChange={handleEnrollFromFile} className="hidden" />
+            </label>
+          </div>
+
+          <div className="space-y-2 max-h-[260px] overflow-y-auto pt-1">
+            {knownFaces.length === 0 ? (
+              <div className="rounded-2xl bg-white/[0.03] border border-dashed border-white/15 p-4 text-center text-xs text-slate-400">
+                لسه مفيش أشخاص مسجلين. اكتب اسمك واضغط «حفظ الوجه من الكاميرا»!
               </div>
-              <div className="flex flex-col gap-2 flex-1">
-                <label className="glass-button rounded-xl px-3 py-2 text-xs font-semibold text-slate-100 flex items-center justify-center gap-2 cursor-pointer min-h-[38px]">
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>حفظ صورة مرجعية محلياً</span>
-                  <input type="file" accept="image/*" onChange={handleUploadReference} className="hidden" />
-                </label>
-                {referencePhoto && (
+            ) : (
+              knownFaces.map((face) => (
+                <div
+                  key={face.id}
+                  className="flex items-center justify-between gap-3 glass-surface rounded-2xl p-2.5"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <img
+                      src={face.photoDataUrl}
+                      alt={face.name}
+                      className="w-11 h-11 rounded-xl object-cover shrink-0 border border-white/15"
+                    />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-slate-100 truncate">{face.name}</div>
+                      {face.relation && (
+                        <div className="text-[11px] text-slate-400 truncate">{face.relation}</div>
+                      )}
+                    </div>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => {
-                      onSaveReferencePhoto(null);
-                      onChangeLocalFaceOptIn(false);
-                    }}
-                    className="flex items-center justify-center gap-1.5 rounded-xl bg-red-500/15 border border-red-400/30 px-3 py-2 text-xs font-semibold text-red-300 min-h-[38px]"
+                    onClick={() => void onDeleteKnownFace(face.id)}
+                    className="p-2 rounded-xl text-red-300 hover:bg-red-500/15 min-w-[36px] min-h-[36px] flex items-center justify-center"
+                    aria-label={`حذف ${face.name}`}
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>حذف الصورة فوراً وتعطيل الميزة</span>
+                    <Trash2 className="w-4 h-4" />
                   </button>
-                )}
-              </div>
-            </div>
-          )}
+                </div>
+              ))
+            )}
+          </div>
         </div>
 
-        <div className="glass-panel rounded-3xl p-5 flex-1 max-h-[340px] flex flex-col">
-          <h3 className="text-sm font-bold text-slate-100 mb-3">سجل تحليلات المشهد (نصوص فقط)</h3>
+        <div className="glass-panel rounded-3xl p-5 flex-1 max-h-[260px] flex flex-col">
+          <h3 className="text-sm font-bold text-slate-100 mb-3">سجل الرؤية والتعرف</h3>
           <div className="flex-1 overflow-y-auto space-y-2.5">
             {guardLogs.length === 0 ? (
-              <p className="text-xs text-slate-400 text-center py-8">لم يتم إجراء أي تحليل بعد</p>
+              <p className="text-xs text-slate-400 text-center py-6">لا توجد أحداث مسجلة بعد</p>
             ) : (
               guardLogs.slice(0, 12).map((log) => (
                 <div key={log.id} className="glass-surface rounded-2xl p-3">
                   <div className="flex items-center justify-between gap-2 text-[11px] mb-1">
-                    <span className="font-bold text-slate-200">
-                      {log.isDeveloper ? 'تطابق مع المرجع' : 'وصف مشهد'}
+                    <span className={`font-bold ${log.recognized ? 'text-emerald-300' : 'text-sky-200'}`}>
+                      {log.recognized ? 'تعرّف على شخص معروف' : 'وصف مشهد'}
                     </span>
                     <span className="text-slate-400 tabular-nums">
                       {new Date(log.createdAt).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })}
@@ -397,39 +590,6 @@ export const GuardModePanel: React.FC<GuardModePanelProps> = ({
           </div>
         </div>
       </div>
-
-      <ConfirmDialog
-        open={showAnalyzeConfirm}
-        title="تأكيد إرسال لقطة واحدة إلى Google Vision"
-        description="هل توافق على التقاط صورة واحدة فقط من المعاينة الحالية وإرسالها إلى خدمة Google Gemini Vision لتحليل المشهد؟"
-        details={[
-          'الخدمة المستقبلة: Google Gemini Vision مباشرة من المتصفح (أو عبر الخادم كبديل)',
-          'يتم إرسال لقطة واحدة فقط الآن ولا يوجد تصوير أو رفع مستمر.',
-          'لا يتم حفظ الصورة في قاعدة البيانات أو التخزين بعد انتهاء التحليل.',
-          'قد يستهلك الطلب حصة (Quota) من مشروع Google الخاص بك.',
-        ]}
-        confirmLabel="أوافق، حلّل اللقطة الآن"
-        variant="warning"
-        onConfirm={() => void analyzeCurrentFrameConfirmed()}
-        onCancel={() => setShowAnalyzeConfirm(false)}
-      />
-
-      <ConfirmDialog
-        open={showFaceConsentConfirm}
-        title="موافقة صريحة على الصورة المرجعية الاختيارية"
-        description="تسمح هذه الميزة بحفظ صورة مرجعية محلياً على جهازك فقط لإرسالها مع اللقطة عند ضغطك على «حلّل المشهد الآن»."
-        details={[
-          'تُحفظ الصورة محلياً داخل متصفحك ويمكنك حذفها فوراً بضغطة واحدة.',
-          'لا تُستخدم الميزة أبداً كوسيلة تحقق أو تسجيل دخول أو قرار أمني.',
-        ]}
-        confirmLabel="أوافق على تفعيل الميزة الاختيارية"
-        variant="warning"
-        onConfirm={() => {
-          onChangeLocalFaceOptIn(true);
-          setShowFaceConsentConfirm(false);
-        }}
-        onCancel={() => setShowFaceConsentConfirm(false)}
-      />
     </div>
   );
 };

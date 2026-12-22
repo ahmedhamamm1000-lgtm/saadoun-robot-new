@@ -1,4 +1,4 @@
-const CACHE_NAME = 'saadoun-pwa-v3';
+const CACHE_NAME = 'saadoun-pwa-v5';
 const PRECACHE_ASSETS = [
   '/',
   '/offline.html',
@@ -44,7 +44,7 @@ self.addEventListener('fetch', (event) => {
 
   if (isCodeOrHtml) {
     event.respondWith(
-      fetch(request)
+      fetch(request, { cache: 'no-store' })
         .then((response) => {
           if (response && response.ok && (url.origin === self.location.origin || url.hostname.includes('fonts.g'))) {
             const clone = response.clone();

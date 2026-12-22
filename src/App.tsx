@@ -86,6 +86,7 @@ import {
   FloatingFacePosition,
   GlobalRobotSettings,
   GuardEvent,
+  KnownFace,
   LocalCommand,
   MemoryFact,
   PricingPlan,
@@ -150,11 +151,14 @@ import { ADMIN_CUSTOM_CSS_ELEMENT_ID, sanitizeAdminCss } from './lib/siteCodeStu
 import { detectWebSearchIntent, serializeSourcesForFirestore } from './lib/webSearch';
 import { ESP32_SAADOUN_SKETCH } from './lib/esp32Sketch';
 import { useLiveAudio } from './hooks/useLiveAudio';
+import { useLiveVision } from './hooks/useLiveVision';
 import { usePiP } from './hooks/usePiP';
 import { SaadounFace } from './components/SaadounFace';
 import { FloatingFaceOverlay } from './components/FloatingFaceOverlay';
+import { FloatingCameraPreview } from './components/FloatingCameraPreview';
 import { ChatPanel } from './components/ChatPanel';
 import { GuardModePanel } from './components/GuardModePanel';
+import { compressFacePhoto, detectVisionQuestionIntent } from './lib/faceVision';
 import { CodeEditorPanel } from './components/CodeEditorPanel';
 import { HardwareBridgePanel } from './components/HardwareBridgePanel';
 import { CustomizationPanel } from './components/CustomizationPanel';
@@ -175,6 +179,7 @@ const STORAGE_KEY_CONVS = 'saadoun_conversations_v1';
 const STORAGE_KEY_MSGS_PREFIX = 'saadoun_msgs_v1_';
 const STORAGE_KEY_REF_PHOTO = 'saadoun_dev_ref_photo_v1';
 const STORAGE_KEY_GUARD_LOGS = 'saadoun_guard_logs_v1';
+const STORAGE_KEY_KNOWN_FACES = 'saadoun_known_faces_v1';
 const STORAGE_KEY_GUEST_CREDITS = 'saadoun_guest_credits_v1';
 
 const DEFAULT_PLANS: PricingPlan[] = [
@@ -445,6 +450,14 @@ export default function App() {
   const [guardLogs, setGuardLogs] = useState<GuardEvent[]>(() =>
     safeLoadJson(STORAGE_KEY_GUARD_LOGS, [])
   );
+  const [knownFaces, setKnownFaces] = useState<KnownFace[]>(() =>
+    safeLoadJson(STORAGE_KEY_KNOWN_FACES, [])
+  );
+  const getVisionContextRef = useRef<() => string>(() => '');
+  const handleVisionQueryRef = useRef<(q?: string) => Promise<string | null>>(async () => null);
+  const handleEnrollFromLiveRef = useRef<(name: string) => Promise<{ ok: boolean; message: string }>>(async () => ({ ok: false, message: '' }));
+  const startCameraRef = useRef<() => Promise<boolean>>(async () => false);
+  const stopCameraRef = useRef<() => void>(() => undefined);
 
   // Code Editor state
   const [editorCode, setEditorCode] = useState<string>(ESP32_SAADOUN_SKETCH);
@@ -591,6 +604,45 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem(STORAGE_KEY_GUARD_LOGS, JSON.stringify(guardLogs.slice(0, 30))); } catch { /* ignore */ }
   }, [guardLogs]);
+
+  useEffect(() => {
+    try { localStorage.setItem(STORAGE_KEY_KNOWN_FACES, JSON.stringify(knownFaces.slice(0, 12))); } catch { /* ignore */ }
+  }, [knownFaces]);
+
+  // Sync enrolled known faces privately from Firestore for signed-in users
+  useEffect(() => {
+    if (!user) return;
+    const q = query(collection(db, 'users', user.uid, 'knownFaces'), orderBy('createdAt', 'desc'), limit(12));
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const list: KnownFace[] = snap.docs
+          .map((d) => {
+            const data = d.data();
+            const createdRaw = data.createdAt as { toMillis?: () => number } | number | undefined;
+            const createdAt =
+              typeof createdRaw === 'number'
+                ? createdRaw
+                : typeof createdRaw?.toMillis === 'function'
+                  ? createdRaw.toMillis()
+                  : Date.now();
+            return {
+              id: d.id,
+              name: String(data.name || '').trim(),
+              relation: typeof data.relation === 'string' && data.relation.trim() ? data.relation.trim() : undefined,
+              photoDataUrl: String(data.photoDataUrl || ''),
+              createdAt,
+            };
+          })
+          .filter((f) => f.name && f.photoDataUrl.startsWith('data:image/'));
+        setKnownFaces(list);
+      },
+      () => {
+        // Keep localStorage fallback if offline or permission unavailable
+      }
+    );
+    return () => unsub();
+  }, [user]);
 
   // Persist guest credits locally
   useEffect(() => {
@@ -888,6 +940,7 @@ export default function App() {
       bonusCredits: effectiveBonusCredits,
       isAdmin,
       isRecordingScreen,
+      visionContext: getVisionContextRef.current(),
     });
   }, [
     customization.accessory,
@@ -1714,10 +1767,12 @@ export default function App() {
           return 'تم تصغير وجه الروبوت.';
         case 'open_camera':
           setActiveTab('guard');
-          return 'تم فتح قسم الكاميرا (معاينة فقط بعد نقرك الصريح — لا تشغيل تلقائي).';
+          void startCameraRef.current();
+          return 'تم فتح وتشغيل الكاميرا الحية للتعرف على الأوجه والأشياء.';
         case 'stop_camera':
+          stopCameraRef.current();
           setActiveTab('face');
-          return 'تم إغلاق شاشة الكاميرا والعودة للواجهة الرئيسية.';
+          return 'تم إيقاف الكاميرا والعودة للواجهة الرئيسية.';
         case 'open_diagnostics':
           if (!isAdmin) return 'لوحة التشخيص متاحة لحساب المطور فقط.';
           setActiveTab('diagnostics');
@@ -1976,6 +2031,64 @@ export default function App() {
             if (autoSpeakEnabled) void handleSpeakText(botMsg.text);
             return;
           }
+        }
+
+        const visionIntent = detectVisionQuestionIntent(text);
+        if (visionIntent && effectiveFlags.guardCamera) {
+          if (visionIntent.kind === 'enroll_face') {
+            const res = await handleEnrollFromLiveRef.current(visionIntent.name);
+            const botMsg: ChatMessage = {
+              id: `m_a_${Date.now()}`,
+              role: 'assistant',
+              text: res.message,
+              mood: res.ok ? 'happy' : 'thinking',
+              actions: res.ok ? undefined : [{ label: 'افتح الكاميرا لتسجيل الوجه', action: 'navigate', target: 'guard' }],
+              createdAt: Date.now(),
+            };
+            setMessages((prev) => [...prev, userMsg, botMsg]);
+            void persistMessage(activeConversationId, userMsg);
+            void persistMessage(activeConversationId, botMsg);
+            if (autoSpeakEnabled) void handleSpeakText(botMsg.text);
+            return;
+          }
+
+          setIsSendingChat(true);
+          setMoodOverride('thinking');
+          setMessages((prev) => [...prev, userMsg]);
+          void persistMessage(activeConversationId, userMsg);
+          try {
+            const answer = await handleVisionQueryRef.current(visionIntent.question);
+            if (answer) {
+              const botMsg: ChatMessage = {
+                id: `m_a_${Date.now()}`,
+                role: 'assistant',
+                text: answer,
+                mood: 'happy',
+                actions: [{ label: 'عرض الكاميرا الحية', action: 'navigate', target: 'guard' }],
+                createdAt: Date.now(),
+              };
+              setMessages((prev) => [...prev, botMsg]);
+              void persistMessage(activeConversationId, botMsg);
+              if (autoSpeakEnabled) void handleSpeakText(answer);
+              setMoodOverride('happy');
+              setTimeout(() => setMoodOverride(null), 2600);
+              return;
+            }
+          } finally {
+            setIsSendingChat(false);
+          }
+          const failMsg: ChatMessage = {
+            id: `m_a_${Date.now()}`,
+            role: 'assistant',
+            text: 'افتح الكاميرا من تبويب «الكاميرا» واسمح للمتصفح بالوصول عشان أقدر أشوفك وأوصفلك كل اللي قدامي.',
+            mood: 'calm',
+            actions: [{ label: 'فتح الكاميرا الآن', action: 'navigate', target: 'guard' }],
+            createdAt: Date.now(),
+          };
+          setMessages((prev) => [...prev, failMsg]);
+          void persistMessage(activeConversationId, failMsg);
+          if (autoSpeakEnabled) void handleSpeakText(failMsg.text);
+          return;
         }
 
         const natural = matchNaturalAppIntent(text);
@@ -2379,6 +2492,90 @@ export default function App() {
     },
     [handleSpeakText, user]
   );
+
+  const handleAddKnownFace = useCallback(
+    async (faceInput: Omit<KnownFace, 'id' | 'createdAt'>) => {
+      const id = `face_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const record: KnownFace = {
+        id,
+        name: faceInput.name.trim().slice(0, 60),
+        relation: faceInput.relation?.trim().slice(0, 60) || undefined,
+        photoDataUrl: faceInput.photoDataUrl,
+        createdAt: Date.now(),
+      };
+      setKnownFaces((prev) => [record, ...prev.filter((f) => f.id !== id)].slice(0, 12));
+      if (user) {
+        await setDoc(doc(db, 'users', user.uid, 'knownFaces', id), {
+          id,
+          ownerId: user.uid,
+          name: record.name,
+          ...(record.relation ? { relation: record.relation } : {}),
+          photoDataUrl: record.photoDataUrl,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => undefined);
+      }
+    },
+    [user]
+  );
+
+  const handleDeleteKnownFace = useCallback(
+    async (id: string) => {
+      setKnownFaces((prev) => prev.filter((f) => f.id !== id));
+      if (user) {
+        await deleteDoc(doc(db, 'users', user.uid, 'knownFaces', id)).catch(() => undefined);
+      }
+    },
+    [user]
+  );
+
+  const liveVision = useLiveVision({
+    knownFaces,
+    onGuardEvent: handleGuardEvent,
+    onMoodChange: (m) => {
+      setMoodOverride(m);
+      if (m !== 'alert') setTimeout(() => setMoodOverride(null), 3000);
+    },
+    onReportError: reportError,
+    onSpeakGreeting: (greetingText) => {
+      if (autoSpeakEnabled) void handleSpeakText(greetingText);
+    },
+    onSendLiveVideoFrame: live.sendVideoFrame,
+    liveVoiceActive: live.isActive,
+  });
+
+  getVisionContextRef.current = liveVision.getVisionContextText;
+  startCameraRef.current = liveVision.startCamera;
+  stopCameraRef.current = liveVision.stopCamera;
+
+  handleVisionQueryRef.current = async (question?: string) => {
+    if (!liveVision.cameraActive) {
+      const started = await liveVision.startCamera();
+      if (!started) return null;
+      await new Promise((r) => setTimeout(r, 950));
+    }
+    const result = await liveVision.analyzeFrame(question);
+    if (!result) return null;
+    const objLine = result.objects.length > 0 ? `\n\nالأشياء المرئية: ${result.objects.join('، ')}.` : '';
+    return `${result.answer || result.sceneDescription}${objLine}`;
+  };
+
+  handleEnrollFromLiveRef.current = async (name: string) => {
+    if (!liveVision.cameraActive) {
+      const started = await liveVision.startCamera();
+      if (!started) {
+        return { ok: false, message: 'اسمح للكاميرا الأول من تبويب «الكاميرا» عشان ألتقط صورتك وأحفظ وجهك.' };
+      }
+      await new Promise((r) => setTimeout(r, 950));
+    }
+    const frame = liveVision.captureFrameDataUrl(380, 0.82);
+    if (!frame) {
+      return { ok: false, message: 'الكاميرا لسه بتجهّز — جرب تاني بعد ثانية.' };
+    }
+    const compressed = await compressFacePhoto(frame, 300, 0.78);
+    await handleAddKnownFace({ name, photoDataUrl: compressed });
+    return { ok: true, message: `تمام! حفظت وجهك باسم **${name}** عندي. كل ما تظهر قدام الكاميرا هعرفك على طول!` };
+  };
 
   const stopScreenRecord = useCallback(() => {
     try {
@@ -3529,7 +3726,7 @@ export default function App() {
                   <span aria-hidden="true" className="opacity-40">·</span>
                   <button type="button" onClick={() => setActiveTab('rooms')} className="hover:text-sky-400 text-sky-400/90 font-semibold transition-colors">غرف جماعية</button>
                   <span aria-hidden="true" className="opacity-40">·</span>
-                  <button type="button" onClick={() => setActiveTab('guard')} className="hover:text-sky-400 transition-colors">كاميرا وتحليل عند الطلب</button>
+                  <button type="button" onClick={() => setActiveTab('guard')} className="hover:text-sky-400 transition-colors">كاميرا ورؤية مستمرة</button>
                   {isAdmin && (
                     <>
                       <span aria-hidden="true" className="opacity-40">·</span>
@@ -3643,18 +3840,30 @@ export default function App() {
           {activeTab === 'guard' && effectiveFlags.guardCamera && (
             <GuardModePanel
               guardLogs={guardLogs}
-              referencePhoto={referencePhoto}
-              rememberCameraPreviewOpen={customization.rememberCameraPreviewOpen}
-              localFaceRecognitionOptIn={customization.localFaceRecognitionOptIn}
-              onChangeRememberCamera={(val) => void handleChangeCustomization({ rememberCameraPreviewOpen: val })}
-              onChangeLocalFaceOptIn={(val) => void handleChangeCustomization({ localFaceRecognitionOptIn: val })}
-              onSaveReferencePhoto={handleSaveReferencePhoto}
-              onGuardEvent={handleGuardEvent}
-              onMoodChange={(m) => {
-                setMoodOverride(m);
-                if (m !== 'alert') setTimeout(() => setMoodOverride(null), 3000);
+              knownFaces={knownFaces}
+              cameraActive={liveVision.cameraActive}
+              facingMode={liveVision.facingMode}
+              autoScanEnabled={liveVision.autoScanEnabled}
+              autoGreetEnabled={liveVision.autoGreetEnabled}
+              scanIntervalSec={liveVision.scanIntervalSec}
+              isAnalyzing={liveVision.isAnalyzing}
+              latestResult={liveVision.latestResult}
+              error={liveVision.error}
+              onStartCamera={liveVision.startCamera}
+              onStopCamera={liveVision.stopCamera}
+              onSwitchFacing={liveVision.switchFacingMode}
+              onAttachVideo={liveVision.attachStreamToVideo}
+              onCaptureFrame={liveVision.captureFrameDataUrl}
+              onAnalyzeNow={(q) => liveVision.analyzeFrame(q)}
+              onToggleAutoScan={liveVision.setAutoScanEnabled}
+              onToggleAutoGreet={liveVision.setAutoGreetEnabled}
+              onChangeScanInterval={liveVision.setScanIntervalSec}
+              onAddKnownFace={handleAddKnownFace}
+              onDeleteKnownFace={handleDeleteKnownFace}
+              onAskQuestionInChat={(q) => {
+                setActiveTab('chat');
+                void handleSendChat(q);
               }}
-              onReportError={reportError}
             />
           )}
 
@@ -4020,6 +4229,17 @@ export default function App() {
           setActiveTab('face');
         }}
         onClose={() => setFloatingFaceOpen(false)}
+      />
+
+      <FloatingCameraPreview
+        active={liveVision.cameraActive}
+        hidden={activeTab === 'guard' || isFullscreen}
+        streamRef={liveVision.streamRef}
+        facingMode={liveVision.facingMode}
+        latestResult={liveVision.latestResult}
+        isAnalyzing={liveVision.isAnalyzing}
+        onExpand={() => setActiveTab('guard')}
+        onStop={liveVision.stopCamera}
       />
 
       <OfflineBanner />

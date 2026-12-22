@@ -93,6 +93,7 @@ export function formatDeviceContextForPrompt(
     bonusCredits?: number;
     isAdmin: boolean;
     isRecordingScreen: boolean;
+    visionContext?: string;
   }
 ): string {
   const batteryText =
@@ -111,6 +112,7 @@ export function formatDeviceContextForPrompt(
     `- حالة الوجه الحالية: الاسم=${appState.robotName} | الإكسسوار=${appState.accessory} | اللون=${appState.customFaceColor || appState.theme} | المظهر=${appState.themeMode} | الحجم=${Math.round((appState.faceScale ?? 1) * 100)}% | الموضع العمودي=${appState.faceOffsetY ?? 0}px | سرعة الحركة=${appState.animationSpeed ?? 1}x | شدة التفاعل=${Math.round((appState.motionIntensity ?? 1) * 100)}%`,
     `- إعدادات الصوت والذاكرة: الصوت=${appState.voice || 'Puck'} | STT=${appState.sttProvider || 'gemini-live'} | TTS=${appState.ttsProvider || 'google-tts'} | حساسية المقاطعة=${appState.bargeInSensitivity ?? 0.085} | مراجعة النص=${appState.reviewTranscriptBeforeSend ? 'مفعلة' : 'موقوفة'} | الذاكرة الدائمة=${appState.memoryEnabled ? 'مفعلة' : 'موقوفة'}`,
     `- تسجيل الشاشة: ${appState.isRecordingScreen ? 'قيد التسجيل الآن' : 'متوقف'}`,
+    ...(appState.visionContext ? [appState.visionContext] : []),
   ].join('\n');
 }
 

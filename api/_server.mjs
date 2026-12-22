@@ -18,7 +18,7 @@ function buildSaadounSystemPrompt(options) {
 \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0648\u062A\u0641\u0636\u064A\u0644\u0627\u062A \u0645\u062D\u0641\u0648\u0638\u0629 \u0645\u0646 \u0627\u0644\u0630\u0627\u0643\u0631\u0629 \u0627\u0644\u062F\u0627\u0626\u0645\u0629:
 ${options.memorySummary.trim()}` : "";
   const devicePart = options?.deviceContext?.trim() ? `
-[\u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0627\u0644\u062C\u0647\u0627\u0632 \u0648\u0627\u0644\u062D\u0627\u0644\u0629 \u0627\u0644\u062D\u0642\u064A\u0642\u064A\u0629 \u0627\u0644\u0645\u0633\u062C\u0644\u0629 \u0627\u0644\u0622\u0646 \u2014 \u0627\u0639\u062A\u0645\u062F \u0639\u0644\u064A\u0647\u0627 \u0628\u062F\u0642\u0629 \u0644\u0645\u0627 \u064A\u0633\u0623\u0644\u0643 \u0639\u0646 \u0627\u0644\u0628\u0637\u0627\u0631\u064A\u0629 \u0623\u0648 \u0627\u0644\u0648\u0642\u062A \u0623\u0648 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0623\u0648 \u0627\u0644\u0631\u0635\u064A\u062F \u0623\u0648 \u062D\u0627\u0644\u0629 \u0627\u0644\u0648\u062C\u0647]:
+[\u0645\u0639\u0644\u0648\u0645\u0627\u062A \u0627\u0644\u062C\u0647\u0627\u0632 \u0648\u0627\u0644\u0643\u0627\u0645\u064A\u0631\u0627 \u0627\u0644\u062D\u064A\u0629 \u0627\u0644\u0645\u0633\u062C\u0644\u0629 \u0627\u0644\u0622\u0646 \u2014 \u0627\u0639\u062A\u0645\u062F \u0639\u0644\u064A\u0647\u0627 \u0628\u062F\u0642\u0629 \u0644\u0645\u0627 \u064A\u0633\u0623\u0644\u0643 \u0639\u0646 \u0627\u0644\u0628\u0637\u0627\u0631\u064A\u0629 \u0623\u0648 \u0627\u0644\u0648\u0642\u062A \u0623\u0648 \u0627\u0644\u0627\u062A\u0635\u0627\u0644 \u0623\u0648 \u0627\u0644\u0631\u0635\u064A\u062F \u0623\u0648 \u062D\u0627\u0644\u0629 \u0627\u0644\u0648\u062C\u0647 \u0623\u0648 "\u0623\u0646\u0627 \u0645\u064A\u0646\u061F" \u0623\u0648 "\u0625\u064A\u0647 \u0627\u0644\u0644\u064A \u0623\u0646\u062A \u0634\u0627\u064A\u0641\u0647\u061F"]:
 ${options.deviceContext.trim()}` : "";
   const globalPromptPart = options?.globalSystemPrompt?.trim() ? `
 [\u062A\u0648\u062C\u064A\u0647\u0627\u062A \u0648\u062A\u062E\u0635\u0635 \u0639\u0627\u0645 \u0645\u0646 \u0645\u062F\u064A\u0631 \u0627\u0644\u0646\u0638\u0627\u0645 \u2014 \u0627\u0644\u062A\u0632\u0645 \u0628\u0647 \u062F\u0627\u0626\u0645\u0627\u064B \u0645\u0639 \u062C\u0645\u064A\u0639 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645\u064A\u0646]:
@@ -703,6 +703,52 @@ function extractWebSearchQueries(response) {
     }
   }
   return out.slice(0, 5);
+}
+
+// src/lib/faceVision.ts
+function normalizeLiveVisionPayload(raw) {
+  const obj = raw && typeof raw === "object" ? raw : {};
+  const people = Array.isArray(obj.people) ? obj.people.slice(0, 8).filter((p) => Boolean(p && typeof p === "object")).map((p) => {
+    const conf = p.confidence === "high" || p.confidence === "medium" || p.confidence === "low" ? p.confidence : p.matched ? "medium" : "low";
+    return {
+      name: String(p.name || "\u0634\u062E\u0635 \u063A\u064A\u0631 \u0645\u0633\u062C\u0644").trim().slice(0, 60) || "\u0634\u062E\u0635 \u063A\u064A\u0631 \u0645\u0633\u062C\u0644",
+      matched: Boolean(p.matched),
+      confidence: conf,
+      position: typeof p.position === "string" ? p.position.trim().slice(0, 40) : void 0
+    };
+  }) : [];
+  const objects = Array.isArray(obj.objects) ? obj.objects.map((o) => String(o || "").trim().slice(0, 40)).filter(Boolean).slice(0, 12) : [];
+  const sceneDescription = typeof obj.sceneDescription === "string" && obj.sceneDescription.trim() ? obj.sceneDescription.trim().slice(0, 600) : "\u0627\u0644\u0644\u0642\u0637\u0629 \u0648\u0627\u0636\u062D\u0629 \u0648\u062C\u0627\u0631\u064A \u0645\u062A\u0627\u0628\u0639\u0629 \u0627\u0644\u0645\u0634\u0647\u062F.";
+  const answer = typeof obj.answer === "string" && obj.answer.trim() ? obj.answer.trim().slice(0, 800) : sceneDescription;
+  const greeting = typeof obj.greeting === "string" && obj.greeting.trim() ? obj.greeting.trim().slice(0, 220) : "";
+  const alertLevel = obj.alertLevel === "welcome" || obj.alertLevel === "warning" || obj.alertLevel === "alert" ? obj.alertLevel : people.some((p) => p.matched) ? "welcome" : "safe";
+  return {
+    people,
+    objects,
+    sceneDescription,
+    answer,
+    greeting,
+    alertLevel,
+    model: typeof obj.model === "string" ? obj.model : void 0
+  };
+}
+function buildVisionSystemPrompt(knownFaces) {
+  const namesList = knownFaces.length > 0 ? knownFaces.slice(0, 6).map((f, idx) => `\u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0645\u0631\u062C\u0639\u064A\u0629 \u0631\u0642\u0645 ${idx + 1}: \u0627\u0633\u0645 \u0627\u0644\u0634\u062E\u0635 "${f.name}"${f.relation ? ` (${f.relation})` : ""}`).join("\n") : "\u0644\u0627 \u062A\u0648\u062C\u062F \u0648\u062C\u0648\u0647 \u0645\u0631\u062C\u0639\u064A\u0629 \u0645\u0633\u062C\u0644\u0629 \u062D\u0627\u0644\u064A\u0627\u064B.";
+  return `\u0623\u0646\u062A \u0646\u0638\u0627\u0645 \u0627\u0644\u0631\u0624\u064A\u0629 \u0627\u0644\u062D\u064A\u0629 \u0648\u0627\u0644\u062A\u0639\u0631\u0641 \u0639\u0644\u0649 \u0627\u0644\u0623\u0648\u062C\u0647 \u0648\u0627\u0644\u0623\u0634\u064A\u0627\u0621 \u0644\u0644\u0645\u0633\u0627\u0639\u062F \u0627\u0644\u0630\u0643\u064A \u0627\u0644\u0645\u0635\u0631\u064A "\u0633\u0639\u062F\u0648\u0646".
+\u062A\u0633\u062A\u0642\u0628\u0644 \u0627\u0644\u0622\u0646 \u0635\u0648\u0631\u0627\u064B \u0645\u0631\u062C\u0639\u064A\u0629 \u0644\u0623\u0634\u062E\u0627\u0635 \u0645\u0633\u062C\u0644\u064A\u0646 \u0637\u0648\u0639\u0627\u064B (\u0625\u0646 \u0648\u062C\u062F\u062A) \u062B\u0645 \u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0623\u062E\u064A\u0631\u0629 \u0648\u0647\u064A \u0627\u0644\u0644\u0642\u0637\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 \u0627\u0644\u0645\u0628\u0627\u0634\u0631\u0629 \u0645\u0646 \u0643\u0627\u0645\u064A\u0631\u0627 \u0627\u0644\u062C\u0647\u0627\u0632.
+
+\u0627\u0644\u0623\u0634\u062E\u0627\u0635 \u0627\u0644\u0645\u0631\u062C\u0639\u064A\u0648\u0646:
+${namesList}
+
+\u0627\u0644\u0645\u0637\u0644\u0648\u0628 \u0645\u0646\u0643 \u0628\u062F\u0642\u0629:
+1. \u0642\u0627\u0631\u0646 \u0643\u0644 \u0648\u062C\u0647 \u0638\u0627\u0647\u0631 \u0641\u064A \u0627\u0644\u0644\u0642\u0637\u0629 \u0627\u0644\u0623\u062E\u064A\u0631\u0629 \u0645\u0639 \u0627\u0644\u0635\u0648\u0631 \u0627\u0644\u0645\u0631\u062C\u0639\u064A\u0629 \u0623\u0639\u0644\u0627\u0647.
+   - \u0625\u0630\u0627 \u062A\u0637\u0627\u0628\u0642 \u0648\u062C\u0647 \u0645\u0639 \u0623\u062D\u062F \u0627\u0644\u0623\u0634\u062E\u0627\u0635 \u0627\u0644\u0645\u0631\u062C\u0639\u064A\u064A\u0646 \u0628\u062B\u0642\u0629 \u062C\u064A\u062F\u0629 \u0623\u0648 \u0645\u062A\u0648\u0633\u0637\u0629\u060C \u0636\u0639 \u0627\u0633\u0645\u0647 \u0627\u0644\u062D\u0642\u064A\u0642\u064A \u0628\u0627\u0644\u0636\u0628\u0637 \u0645\u0639 "matched": true.
+   - \u0625\u0630\u0627 \u0638\u0647\u0631 \u0634\u062E\u0635 \u0644\u0627 \u064A\u0637\u0627\u0628\u0642 \u0623\u064A \u0635\u0648\u0631\u0629 \u0645\u0631\u062C\u0639\u064A\u0629\u060C \u0636\u0639 "name": "\u0634\u062E\u0635 \u063A\u064A\u0631 \u0645\u0633\u062C\u0644" \u0645\u0639 "matched": false.
+   - \u0625\u0630\u0627 \u0644\u0645 \u064A\u0638\u0647\u0631 \u0623\u064A \u0634\u062E\u0635\u060C \u0627\u062A\u0631\u0643 \u0645\u0635\u0641\u0648\u0641\u0629 people \u0641\u0627\u0631\u063A\u0629 [].
+2. \u0639\u062F\u0651\u062F \u0623\u0647\u0645 \u0627\u0644\u0623\u0634\u064A\u0627\u0621 \u0648\u0627\u0644\u0639\u0646\u0627\u0635\u0631 \u0627\u0644\u0645\u0631\u0626\u064A\u0629 \u0641\u064A \u0627\u0644\u0645\u0643\u0627\u0646 (\u0623\u062B\u0627\u062B\u060C \u0623\u062C\u0647\u0632\u0629\u060C \u0623\u0643\u0648\u0627\u0628\u060C \u0643\u062A\u0628\u060C \u0647\u0648\u0627\u062A\u0641\u060C \u0646\u0628\u0627\u062A\u0627\u062A\u060C \u0625\u0636\u0627\u0621\u0629\u060C \u0625\u0644\u062E) \u0641\u064A \u0645\u0635\u0641\u0648\u0641\u0629 objects \u0628\u0627\u0644\u0644\u063A\u0629 \u0627\u0644\u0639\u0631\u0628\u064A\u0629 \u0627\u0644\u0648\u0627\u0636\u062D\u0629.
+3. \u0627\u0643\u062A\u0628 \u0648\u0635\u0641\u0627\u064B \u0637\u0628\u064A\u0639\u064A\u0627\u064B \u0648\u0648\u0627\u0636\u062D\u0627\u064B \u0648\u062F\u0642\u064A\u0642\u0627\u064B \u0628\u0627\u0644\u0644\u0647\u062C\u0629 \u0627\u0644\u0645\u0635\u0631\u064A\u0629 \u0644\u0645\u0627 \u062A\u0631\u0627\u0647 \u0627\u0644\u0622\u0646 \u0641\u064A sceneDescription.
+4. \u0623\u062C\u0628 \u0645\u0628\u0627\u0634\u0631\u0629 \u0648\u0628\u0648\u062F\u0651 \u0639\u0644\u0649 \u0633\u0624\u0627\u0644 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645 \u0641\u064A answer \u0628\u0627\u0644\u0644\u0647\u062C\u0629 \u0627\u0644\u0645\u0635\u0631\u064A\u0629 (\u0645\u062B\u0644\u0627\u064B \u0644\u0648 \u0633\u0623\u0644 "\u0623\u0646\u0627 \u0645\u064A\u0646\u061F" \u0648\u0639\u0631\u0641\u062A \u0623\u0646\u0647 \u0623\u062D\u0645\u062F\u060C \u0642\u0644 \u0644\u0647: "\u0623\u0646\u062A \u0623\u062D\u0645\u062F \u064A\u0627 \u0647\u0646\u062F\u0633\u0629!"\u061B \u0648\u0644\u0648 \u063A\u064A\u0631 \u0645\u0633\u062C\u0644 \u0642\u0644 \u0644\u0647 \u0628\u0644\u0637\u0641: "\u0623\u0646\u0627 \u0634\u0627\u064A\u0641 \u0634\u062E\u0635 \u062C\u062F\u064A\u062F \u0644\u0633\u0647 \u0645\u062A\u0633\u062C\u0644\u0634 \u0639\u0646\u062F\u064A\u060C \u0627\u0636\u063A\u0637 \u062D\u0641\u0638 \u0648\u062C\u0647 \u0639\u0634\u0627\u0646 \u0623\u0641\u062A\u0643\u0631\u0643 \u062F\u0627\u064A\u0645\u0627\u064B!").
+5. \u0644\u0627 \u062A\u062E\u0645\u0651\u0646 \u0623\u064A \u0645\u0639\u0644\u0648\u0645\u0627\u062A \u062D\u0633\u0627\u0633\u0629 \u0623\u0648 \u0635\u062D\u064A\u0629 \u0623\u0648 \u0639\u0645\u0631\u064A\u0629 \u063A\u064A\u0631 \u0638\u0627\u0647\u0631\u0629. \u0623\u0639\u062F JSON \u0635\u0627\u0631\u0645 \u0641\u0642\u0637 \u0628\u062F\u0648\u0646 \u0623\u064A \u0646\u0635 \u062E\u0627\u0631\u062C\u0647.`;
 }
 
 // server.ts
@@ -1601,6 +1647,130 @@ app.post("/api/vision/guard", aiRateLimiter, async (req, res) => {
     res.status(friendly.status).json({ error: friendly.message, code: friendly.code });
   }
 });
+app.post("/api/vision/describe", aiRateLimiter, async (req, res) => {
+  try {
+    if (!getServerApiKey()) {
+      res.status(503).json({ error: "\u0645\u0641\u062A\u0627\u062D GEMINI_API_KEY \u063A\u064A\u0631 \u0645\u062A\u0648\u0641\u0631 \u062D\u0627\u0644\u064A\u0627\u064B \u0641\u064A \u0628\u064A\u0626\u0629 \u0627\u0644\u062E\u0627\u062F\u0645." });
+      return;
+    }
+    const { liveFrame, knownFaces, question } = req.body ?? {};
+    const liveImg = parseDataUrlImage(liveFrame);
+    if (!liveImg) {
+      res.status(400).json({ error: "\u0635\u0648\u0631\u0629 \u0627\u0644\u0643\u0627\u0645\u064A\u0631\u0627 \u063A\u064A\u0631 \u0635\u0627\u0644\u062D\u0629 \u0623\u0648 \u062D\u062C\u0645\u0647\u0627 \u0643\u0628\u064A\u0631 \u062C\u062F\u0627\u064B." });
+      return;
+    }
+    const safeKnown = [];
+    if (Array.isArray(knownFaces)) {
+      for (const item of knownFaces.slice(0, 6)) {
+        if (!item || typeof item !== "object") continue;
+        const name = String(item.name || "").trim().slice(0, 60);
+        const relationRaw = item.relation;
+        const relation = typeof relationRaw === "string" ? relationRaw.trim().slice(0, 60) : void 0;
+        const parsed = parseDataUrlImage(item.photoDataUrl);
+        if (!name || !parsed) continue;
+        safeKnown.push({
+          id: String(item.id || `kf_${safeKnown.length}`),
+          name,
+          relation,
+          photoDataUrl: String(item.photoDataUrl),
+          createdAt: Date.now(),
+          parsed
+        });
+      }
+    }
+    const cleanQuestion = typeof question === "string" && question.trim() ? question.trim().slice(0, 400) : "\u062A\u0639\u0631\u0651\u0641 \u0639\u0644\u0649 \u0623\u064A \u0634\u062E\u0635 \u0638\u0627\u0647\u0631 \u0623\u0645\u0627\u0645 \u0627\u0644\u0643\u0627\u0645\u064A\u0631\u0627 \u0645\u0642\u0627\u0631\u0646\u0629 \u0628\u0627\u0644\u0635\u0648\u0631 \u0627\u0644\u0645\u0631\u062C\u0639\u064A\u0629 \u0625\u0646 \u0648\u062C\u062F\u062A\u060C \u0648\u0639\u062F\u0651\u062F \u0623\u0647\u0645 \u0627\u0644\u0623\u0634\u064A\u0627\u0621 \u0627\u0644\u062A\u064A \u062A\u0631\u0627\u0647\u0627 \u0641\u064A \u0627\u0644\u0645\u0643\u0627\u0646\u060C \u0648\u0623\u062C\u0628 \u0628\u0625\u064A\u062C\u0627\u0632 \u0628\u0627\u0644\u0644\u0647\u062C\u0629 \u0627\u0644\u0645\u0635\u0631\u064A\u0629.";
+    const systemInstruction = buildVisionSystemPrompt(safeKnown);
+    const interactionInput = [];
+    const stdParts = [];
+    for (let i = 0; i < safeKnown.length; i += 1) {
+      const f = safeKnown[i];
+      const label = `\u0627\u0644\u0635\u0648\u0631\u0629 \u0627\u0644\u0645\u0631\u062C\u0639\u064A\u0629 \u0631\u0642\u0645 ${i + 1}: ${f.name}${f.relation ? ` (${f.relation})` : ""}`;
+      interactionInput.push({ type: "text", text: label });
+      interactionInput.push({ type: "image", mime_type: f.parsed.mimeType, data: f.parsed.data });
+      stdParts.push({ text: label });
+      stdParts.push({ inlineData: { data: f.parsed.data, mimeType: f.parsed.mimeType } });
+    }
+    const liveLabel = `\u0627\u0644\u0644\u0642\u0637\u0629 \u0627\u0644\u062D\u0627\u0644\u064A\u0629 \u0627\u0644\u0645\u0628\u0627\u0634\u0631\u0629 \u0645\u0646 \u0627\u0644\u0643\u0627\u0645\u064A\u0631\u0627 \u2014 \u0633\u0624\u0627\u0644 \u0627\u0644\u0645\u0633\u062A\u062E\u062F\u0645: ${cleanQuestion}`;
+    interactionInput.push({ type: "text", text: liveLabel });
+    interactionInput.push({ type: "image", mime_type: liveImg.mimeType, data: liveImg.data });
+    stdParts.push({ text: liveLabel });
+    stdParts.push({ inlineData: { data: liveImg.data, mimeType: liveImg.mimeType } });
+    const visionSchema = {
+      type: "object",
+      properties: {
+        people: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              name: { type: "string" },
+              matched: { type: "boolean" },
+              confidence: { type: "string", enum: ["high", "medium", "low"] },
+              position: { type: "string" }
+            },
+            required: ["name", "matched", "confidence"]
+          }
+        },
+        objects: { type: "array", items: { type: "string" } },
+        sceneDescription: { type: "string" },
+        answer: { type: "string" },
+        greeting: { type: "string" },
+        alertLevel: { type: "string", enum: ["safe", "welcome", "warning", "alert"] }
+      },
+      required: ["people", "objects", "sceneDescription", "answer", "greeting", "alertLevel"]
+    };
+    const runStandardVision = async () => {
+      const response = await getStandardAi().models.generateContent({
+        model: TEXT_CHAT_MODEL,
+        contents: [{ role: "user", parts: stdParts }],
+        config: {
+          systemInstruction,
+          responseMimeType: "application/json"
+        }
+      });
+      return { raw: response.text?.trim() || "{}", model: TEXT_CHAT_MODEL };
+    };
+    let rawJson = "{}";
+    let usedModel = CHAT_MODEL;
+    if (IS_VERCEL) {
+      const std = await runStandardVision();
+      rawJson = std.raw;
+      usedModel = std.model;
+    } else {
+      try {
+        const interaction = await getAi().interactions.create({
+          model: CHAT_MODEL,
+          input: interactionInput,
+          system_instruction: systemInstruction,
+          response_format: {
+            type: "text",
+            mime_type: "application/json",
+            schema: visionSchema
+          },
+          store: false
+        });
+        rawJson = interaction.output_text?.trim() || "{}";
+      } catch (primaryErr) {
+        console.warn("[/api/vision/describe primary fallback]", primaryErr instanceof Error ? primaryErr.message : primaryErr);
+        const std = await runStandardVision();
+        rawJson = std.raw;
+        usedModel = std.model;
+      }
+    }
+    let parsedObj = {};
+    try {
+      parsedObj = JSON.parse(rawJson.replace(/^```json\s*/i, "").replace(/```\s*$/, "").trim());
+    } catch {
+      parsedObj = { sceneDescription: rawJson.slice(0, 400), answer: rawJson.slice(0, 500) };
+    }
+    const normalized = normalizeLiveVisionPayload({ ...parsedObj, model: usedModel });
+    res.json({ ...normalized, updatedAt: Date.now() });
+  } catch (err) {
+    console.error("[/api/vision/describe error]", err instanceof Error ? err.message : "unknown");
+    const friendly = getFriendlyGeminiError(err);
+    res.status(friendly.status).json({ error: friendly.message, code: friendly.code });
+  }
+});
 app.post("/api/diagnostics/live", diagRateLimiter, async (req, res) => {
   const { target, confirmedCostWarning } = req.body ?? {};
   if (confirmedCostWarning !== true) {
@@ -1910,12 +2080,24 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, "dist");
     const staticDir = fs.existsSync(distDir) ? distDir : __dirname;
-    app.use(express.static(staticDir));
+    app.use(
+      express.static(staticDir, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (base === "index.html" || base === "sw.js") {
+            res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+          } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+            res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+          }
+        }
+      })
+    );
     app.get("*", (req, res, next) => {
       if (req.path.startsWith("/api/") || req.path.startsWith("/ws/")) {
         next();
         return;
       }
+      res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
       res.sendFile(path.join(staticDir, "index.html"));
     });
   }
