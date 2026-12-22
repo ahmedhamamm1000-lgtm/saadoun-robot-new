@@ -53,10 +53,12 @@ import {
   where,
 } from 'firebase/firestore';
 import {
+  ADMIN_EMAIL,
+  ADMIN_USERNAME,
   auth,
   db,
   googleProvider,
-  OWNER_LOCK_DOC_ID,
+  isVerifiedAdminEmail,
   testFirestoreConnection,
 } from './lib/firebase';
 import {
@@ -366,15 +368,26 @@ export default function App() {
   const [authVersion, setAuthVersion] = useState(0);
   const [authReady, setAuthReady] = useState(false);
   const [isListedAdmin, setIsListedAdmin] = useState(false);
-  const [primaryOwnerUid, setPrimaryOwnerUid] = useState<string>('');
   const activeAuthUser = auth.currentUser && user && auth.currentUser.uid === user.uid ? auth.currentUser : user;
+  const isPrimaryOwner = useMemo(() => {
+    void authVersion;
+    if (!activeAuthUser) return false;
+    const info = inspectLinkedProviders(activeAuthUser.providerData, activeAuthUser.email);
+    if (isVerifiedAdminEmail(info.email || activeAuthUser.email, activeAuthUser.emailVerified)) {
+      return true;
+    }
+    return Boolean(
+      activeAuthUser.providerData?.some(
+        (p) =>
+          String(p?.providerId || '').toLowerCase() === 'google.com' &&
+          isVerifiedAdminEmail(p?.email, true)
+      )
+    );
+  }, [activeAuthUser, authVersion]);
   const isAdmin = useMemo(() => {
     void authVersion;
-    return Boolean(
-      activeAuthUser &&
-        ((primaryOwnerUid && activeAuthUser.uid === primaryOwnerUid) || isListedAdmin)
-    );
-  }, [activeAuthUser, authVersion, isListedAdmin, primaryOwnerUid]);
+    return Boolean(activeAuthUser && (isPrimaryOwner || isListedAdmin));
+  }, [activeAuthUser, authVersion, isListedAdmin, isPrimaryOwner]);
 
   // User profile & credit state
   const [userPlan, setUserPlan] = useState<UserProfileRecord['plan']>('free');
@@ -1071,7 +1084,6 @@ export default function App() {
       setAuthReady(true);
       if (!fbUser) {
         setIsListedAdmin(false);
-        setPrimaryOwnerUid('');
         setUserPlan('free');
         setUserDailyLimitOverride(null);
         setUserDailyUsed(0);
@@ -1182,11 +1194,47 @@ export default function App() {
             { merge: true }
           );
         }
-        // Auto-heal /usernames/{username}.email preserving the password-provider email so linking Google never breaks username login
+        // Auto-bind @ahmed to the verified primary admin (ahmedhamamm1000@gmail.com),
+        // cleanly replacing any stale legacy mapping in Firestore.
+        const isPrimaryAdminUser =
+          isVerifiedAdminEmail(resolvedRealEmail, fbUser.emailVerified) ||
+          Boolean(
+            fbUser.providerData?.some(
+              (p) =>
+                String(p?.providerId || '').toLowerCase() === 'google.com' &&
+                isVerifiedAdminEmail(p?.email, true)
+            )
+          );
         const existingProfileUsername = snap.exists()
           ? String((snap.data() as Partial<UserProfileRecord>).username || '').trim().toLowerCase()
           : '';
-        if (existingProfileUsername && isValidUsername(existingProfileUsername) && usernameLookupEmail) {
+        if (isPrimaryAdminUser) {
+          const targetEmailForAdmin = (usernameLookupEmail || ADMIN_EMAIL).trim().toLowerCase();
+          try {
+            const adminUnameRef = doc(db, 'usernames', ADMIN_USERNAME);
+            const adminUnameSnap = await getDoc(adminUnameRef);
+            if (
+              !adminUnameSnap.exists() ||
+              adminUnameSnap.data().uid !== fbUser.uid ||
+              String(adminUnameSnap.data().email || '').trim().toLowerCase() !== targetEmailForAdmin
+            ) {
+              await setDoc(adminUnameRef, {
+                uid: fbUser.uid,
+                email: targetEmailForAdmin,
+                createdAt: serverTimestamp(),
+              });
+            }
+            if (existingProfileUsername !== ADMIN_USERNAME) {
+              await updateDoc(doc(db, 'users', fbUser.uid), {
+                username: ADMIN_USERNAME,
+                updatedAt: serverTimestamp(),
+              });
+              setUserUsername(ADMIN_USERNAME);
+            }
+          } catch {
+            // non-fatal primary username sync error
+          }
+        } else if (existingProfileUsername && isValidUsername(existingProfileUsername) && usernameLookupEmail) {
           try {
             const uRef = doc(db, 'usernames', existingProfileUsername);
             const uSnap = await getDoc(uRef);
@@ -1320,11 +1368,10 @@ export default function App() {
     return unsubToken;
   }, []);
 
-  // Listen in real time to /admins/{uid} and /ownerLock/ahmed1 so owner/admin status syncs instantaneously
+  // Listen in real time to /admins/{uid} so delegated admin grants sync instantaneously
   useEffect(() => {
     if (!user?.uid) {
       setIsListedAdmin(false);
-      setPrimaryOwnerUid('');
       return;
     }
     const unsubAdmin = onSnapshot(
@@ -1337,19 +1384,8 @@ export default function App() {
         setIsListedAdmin(false);
       }
     );
-    const unsubOwner = onSnapshot(
-      doc(db, 'ownerLock', OWNER_LOCK_DOC_ID),
-      (snap) => {
-        setPrimaryOwnerUid(snap.exists() && typeof snap.data().ownerUid === 'string' ? String(snap.data().ownerUid) : '');
-        setAuthVersion((v) => v + 1);
-      },
-      () => {
-        setPrimaryOwnerUid('');
-      }
-    );
     return () => {
       unsubAdmin();
-      unsubOwner();
     };
   }, [user?.uid]);
 
@@ -3169,16 +3205,17 @@ export default function App() {
                 {effectiveRobotName}
               </button>
 
-              <nav aria-label="التنقل الرئيسي" className="hidden lg:flex flex-1 min-w-0 justify-start 2xl:justify-center items-center gap-2 xl:gap-3.5 overflow-x-auto text-[12.5px] xl:text-[13.5px] font-medium px-1">
+              <nav aria-label="التنقل الرئيسي" className="hidden lg:flex flex-1 min-w-0 justify-start 2xl:justify-center items-center gap-2 xl:gap-3 overflow-x-auto text-[12px] xl:text-[13px] font-medium px-1">
                 {navItems.map((item) => {
                   const isRooms = item.id === 'rooms';
+                  const isChat = item.id === 'chat';
                   return (
                     <button
                       key={item.id}
                       type="button"
                       aria-current={activeTab === item.id ? 'page' : undefined}
                       onClick={() => setActiveTab(item.id)}
-                      className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors flex items-center gap-1.5 ${
+                      className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors flex items-center gap-1 ${
                         activeTab === item.id
                           ? customization.themeMode === 'dark'
                             ? 'text-white border-sky-400 font-bold'
@@ -3192,6 +3229,7 @@ export default function App() {
                               : 'border-transparent text-slate-600 hover:text-slate-950'
                       }`}
                     >
+                      {isChat && <MessageSquare className="w-3.5 h-3.5 shrink-0" />}
                       {isRooms && <Users className="w-3.5 h-3.5 shrink-0" />}
                       {isRooms ? (
                         <>
@@ -3209,17 +3247,18 @@ export default function App() {
                     type="button"
                     aria-current={activeTab === 'admin' ? 'page' : undefined}
                     onClick={() => setActiveTab('admin')}
-                    className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors ${
+                    className={`whitespace-nowrap shrink-0 py-1 border-b-2 transition-colors flex items-center gap-1 ${
                       activeTab === 'admin'
                         ? customization.themeMode === 'dark'
-                          ? 'text-white border-sky-400 font-bold'
-                          : 'text-slate-950 border-sky-600 font-bold'
+                          ? 'text-emerald-300 border-emerald-400 font-bold'
+                          : 'text-emerald-800 border-emerald-600 font-bold'
                         : customization.themeMode === 'dark'
-                          ? 'border-transparent text-slate-300 hover:text-white'
-                          : 'border-transparent text-slate-600 hover:text-slate-950'
+                          ? 'border-transparent text-emerald-300/90 hover:text-emerald-200 font-semibold'
+                          : 'border-transparent text-emerald-700 hover:text-emerald-900 font-semibold'
                     }`}
                   >
-                    الإدارة
+                    <Settings className="w-3.5 h-3.5 shrink-0" />
+                    <span>الإدارة</span>
                   </button>
                 )}
                 {siteOverrides.customButtons
@@ -3323,7 +3362,7 @@ export default function App() {
                       ) : (
                         <UserIcon className="w-4 h-4" />
                       )}
-                      <span className="hidden sm:inline max-w-[78px] truncate">{effectiveDisplayName}</span>
+                      <span className="hidden xl:inline max-w-[78px] truncate">{effectiveDisplayName}</span>
                       <Settings className="w-3.5 h-3.5 opacity-80" />
                     </button>
                   ) : (
@@ -4050,7 +4089,7 @@ export default function App() {
                 ...(siteOverrides.showCameraTab && effectiveFlags.guardCamera ? [{ id: 'guard' as ActiveTab, label: 'كاميرا', icon: Camera }] : []),
                 ...(siteOverrides.showCodeTab && effectiveFlags.codeEditor ? [{ id: 'code' as ActiveTab, label: 'أكواد', icon: Code2 }] : []),
                 { id: 'customize' as ActiveTab, label: 'إعدادات', icon: Sliders },
-                ...(isAdmin ? [{ id: 'diagnostics' as ActiveTab, label: 'تشخيص', icon: Activity }] : []),
+                ...(isAdmin ? [{ id: 'admin' as ActiveTab, label: 'إدارة', icon: Settings }] : []),
               ];
               return (
                 <div className="flex items-center justify-around h-16">
@@ -4117,7 +4156,33 @@ export default function App() {
       <AuthModal
         open={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
-        onSuccess={() => setAuthModalOpen(false)}
+        onSuccess={() => {
+          setAuthModalOpen(false);
+          const current = auth.currentUser;
+          if (!current) return;
+          const info = inspectLinkedProviders(current.providerData, current.email);
+          const isPrimaryAdminNow =
+            isVerifiedAdminEmail(info.email || current.email, current.emailVerified) ||
+            Boolean(
+              current.providerData?.some(
+                (p) =>
+                  String(p?.providerId || '').toLowerCase() === 'google.com' &&
+                  isVerifiedAdminEmail(p?.email, true)
+              )
+            );
+          if (isPrimaryAdminNow) {
+            setActiveTab('admin');
+            return;
+          }
+          void getDoc(doc(db, 'admins', current.uid))
+            .then((snap) => {
+              if (snap.exists()) {
+                setIsListedAdmin(true);
+                setActiveTab('admin');
+              }
+            })
+            .catch(() => undefined);
+        }}
       />
 
       <UserSettingsModal

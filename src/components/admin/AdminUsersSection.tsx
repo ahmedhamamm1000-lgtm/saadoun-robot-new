@@ -29,7 +29,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { ADMIN_USERNAME, auth, db, OWNER_LOCK_DOC_ID } from '../../lib/firebase';
+import { ADMIN_EMAIL, ADMIN_USERNAME, auth, db } from '../../lib/firebase';
 import { RechargeRequestRecord, UserProfileRecord } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
 import {
@@ -90,22 +90,15 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
   const [roleTarget, setRoleTarget] = useState<{ user: UserProfileRecord; makeAdmin: boolean } | null>(null);
   const [roleBusy, setRoleBusy] = useState(false);
   const [adminUids, setAdminUids] = useState<Set<string>>(new Set());
-  const [primaryOwnerUid, setPrimaryOwnerUid] = useState<string>('');
   const [bonusDrafts, setBonusDrafts] = useState<Record<string, string>>({});
   const [toast, setToast] = useState<string | null>(null);
 
   const loadAdminList = useCallback(async () => {
     try {
-      const [snap, lockSnap] = await Promise.all([
-        getDocs(collection(db, 'admins')),
-        getDoc(doc(db, 'ownerLock', OWNER_LOCK_DOC_ID)),
-      ]);
+      const snap = await getDocs(collection(db, 'admins'));
       const set = new Set<string>();
       snap.forEach((d) => set.add(d.id));
       setAdminUids(set);
-      if (lockSnap.exists() && typeof lockSnap.data().ownerUid === 'string') {
-        setPrimaryOwnerUid(String(lockSnap.data().ownerUid));
-      }
     } catch {
       // non-fatal
     }
@@ -290,7 +283,8 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
     const actor = auth.currentUser;
     if (!actor) return;
     const targetEmail = (emailsByUid[target.uid] || '').trim().toLowerCase();
-    if (!makeAdmin && (target.uid === actor.uid || (primaryOwnerUid && target.uid === primaryOwnerUid))) {
+    const targetEmailNorm = (emailsByUid[target.uid] || '').trim().toLowerCase();
+    if (!makeAdmin && (target.uid === actor.uid || targetEmailNorm === ADMIN_EMAIL)) {
       onError('لا يمكن سحب صلاحية الأدمن من حساب المالك الأساسي أو من نفسك.');
       setRoleTarget(null);
       return;
@@ -624,7 +618,7 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
             const busy = busyUid === u.uid;
             const isSelected = selectedUids.has(u.uid);
             const email = emailsByUid[u.uid] || '';
-            const isOwnerAccount = Boolean(primaryOwnerUid && u.uid === primaryOwnerUid);
+            const isOwnerAccount = (emailsByUid[u.uid] || '').trim().toLowerCase() === ADMIN_EMAIL;
             const isDelegatedAdmin = adminUids.has(u.uid);
             const hasUnactivatedAdminRole = !isOwnerAccount && !isDelegatedAdmin && u.role === 'admin';
             const isSelf = auth.currentUser?.uid === u.uid;

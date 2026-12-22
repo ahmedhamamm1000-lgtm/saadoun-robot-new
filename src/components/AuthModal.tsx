@@ -6,10 +6,9 @@ import {
   signInWithEmailAndPassword,
   signInWithPopup,
   updateProfile,
-  type User as FirebaseUser,
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { ADMIN_AUTH_EMAIL, ADMIN_USERNAME, auth, db, googleProvider, OWNER_LOCK_DOC_ID } from '../lib/firebase';
+import { ADMIN_EMAIL, ADMIN_USERNAME, auth, db, googleProvider } from '../lib/firebase';
 import {
   classifyLoginIdentifier,
   getArabicAccountLinkError,
@@ -27,59 +26,6 @@ interface AuthModalProps {
 
 type AuthTab = 'google' | 'credentials' | 'username_signup';
 type AuthMode = 'login' | 'signup';
-
-async function ensurePrimaryOwnerLock(fbUser: FirebaseUser): Promise<boolean> {
-  const pwEmail = (
-    inspectLinkedProviders(fbUser.providerData, fbUser.email).passwordEmail ||
-    fbUser.email ||
-    ''
-  )
-    .trim()
-    .toLowerCase();
-  if (pwEmail !== ADMIN_AUTH_EMAIL.toLowerCase()) return false;
-
-  let locked = false;
-  try {
-    const lockRef = doc(db, 'ownerLock', OWNER_LOCK_DOC_ID);
-    const lockSnap = await getDoc(lockRef);
-    if (!lockSnap.exists()) {
-      await setDoc(lockRef, {
-        ownerUid: fbUser.uid,
-        username: ADMIN_USERNAME,
-        createdAt: serverTimestamp(),
-      });
-      locked = true;
-    } else {
-      locked = lockSnap.data().ownerUid === fbUser.uid;
-    }
-  } catch {
-    return false;
-  }
-
-  // Only AFTER /ownerLock/ahmed1 is bound to this UID (so isAdmin() is true in Firestore rules),
-  // repair /usernames/ahmed1 if it was missing or pointed to a stale legacy email.
-  if (locked) {
-    try {
-      const unameRef = doc(db, 'usernames', ADMIN_USERNAME);
-      const unameSnap = await getDoc(unameRef);
-      if (
-        !unameSnap.exists() ||
-        unameSnap.data().uid !== fbUser.uid ||
-        String(unameSnap.data().email || '').trim().toLowerCase() !== ADMIN_AUTH_EMAIL.toLowerCase()
-      ) {
-        await setDoc(unameRef, {
-          uid: fbUser.uid,
-          email: ADMIN_AUTH_EMAIL,
-          createdAt: serverTimestamp(),
-        });
-      }
-    } catch {
-      // non-fatal username sync
-    }
-  }
-
-  return locked;
-}
 
 export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }) => {
   const [tab, setTab] = useState<AuthTab>('google');
@@ -133,7 +79,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       let foundUsernameDoc = false;
       if (parsed.kind === 'username') {
         if (isPrimaryOwnerLogin) {
-          targetEmail = ADMIN_AUTH_EMAIL;
+          targetEmail = ADMIN_EMAIL;
           foundUsernameDoc = true;
         } else {
           try {
@@ -154,9 +100,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       const signedInUser = cred.user;
       await signedInUser.reload().catch(() => undefined);
       await signedInUser.getIdToken(true).catch(() => undefined);
-      if (isPrimaryOwnerLogin) {
-        await ensurePrimaryOwnerLock(signedInUser);
-      }
       if (parsed.kind === 'username' && !foundUsernameDoc && !isPrimaryOwnerLogin) {
         setNotice(`تم الدخول بالحساب باسم @${parsed.value}. يمكنك ربط حساب Google من إعدادات الحساب > الأمان.`);
       }
@@ -164,12 +107,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       onClose();
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
-      if (code.includes('user-not-found') && isPrimaryOwnerLogin) {
-        setError(`حساب ${ADMIN_USERNAME} غير موجود بعد. افتح تبويب «حساب جديد» واكتب اسم المستخدم ${ADMIN_USERNAME} وكلمة مرورك لإنشائه لأول مرة.`);
-      } else if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
+      if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
         setError(
           isPrimaryOwnerLogin
-            ? `كلمة المرور غير صحيحة لحساب ${ADMIN_USERNAME}، أو الحساب غير موجود بعد. لو دي أول مرة افتح تبويب «حساب جديد» واكتب ${ADMIN_USERNAME} وكلمة مرورك. ولو الحساب اتسجّل قبل كده بكلمة مرور تانية، احذفه من Firebase Console > Authentication > Users ثم أعد إنشاؤه.`
+            ? `بيانات الدخول غير صحيحة لحساب @${ADMIN_USERNAME} (${ADMIN_EMAIL}). إن كنت لم تُضف كلمة مرور بعد، ادخل من تبويب «Google» بحساب ${ADMIN_EMAIL} ثم أضف كلمة مرور من «إعدادات الحساب > الأمان والدخول».`
             : parsed.kind === 'username'
               ? `تعذر الدخول باسم المستخدم (@${parsed.value}). تأكد من كلمة المرور أو أنشئ الحساب من تبويب «حساب جديد».`
               : 'بيانات الدخول غير صحيحة. لو كنت سجلت بحساب Google لأول مرة ولم تضف كلمة مرور بعد، اضغط «Google» للدخول ثم أضف كلمة مرور من «إعدادات الحساب > الأمان والدخول».'
@@ -192,8 +133,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       setError('أدخل بريداً إلكترونياً صحيحاً.');
       return;
     }
-    if (cleanUser === ADMIN_USERNAME) {
-      setError(`لإنشاء حساب ${ADMIN_USERNAME} لأول مرة، استخدم تبويب «حساب جديد» بالأعلى واكتب اسم المستخدم ${ADMIN_USERNAME} وكلمة المرور (بدون بريد)، أو استخدم تبويب «دخول» إن كان الحساب موجوداً بالفعل.`);
+    if (cleanUser === ADMIN_USERNAME && cleanEmail !== ADMIN_EMAIL) {
+      setError(`اسم المستخدم @${ADMIN_USERNAME} محجوز لحساب المدير (${ADMIN_EMAIL}). ادخل عبر تبويب «Google» أولاً ثم أضف كلمة مرورك من إعدادات الحساب.`);
       return;
     }
     if (cleanUser && !isValidUsername(cleanUser)) {
@@ -247,45 +188,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       setError('كلمة المرور يجب ألا تقل عن 6 أحرف.');
       return;
     }
-    const isPrimaryOwnerSignup = cleanUser === ADMIN_USERNAME;
+    if (cleanUser === ADMIN_USERNAME) {
+      setError(`اسم المستخدم @${ADMIN_USERNAME} مربوط بحساب المدير (${ADMIN_EMAIL}). ادخل عبر تبويب «Google» ثم أضف كلمة مرور من «إعدادات الحساب > الأمان والدخول» لتسجيل الدخول بـ @${ADMIN_USERNAME} وكلمة المرور لاحقاً.`);
+      return;
+    }
     setLoading(true);
-    const syntheticEmail = isPrimaryOwnerSignup ? ADMIN_AUTH_EMAIL : getSyntheticEmailForUsername(cleanUser);
+    const syntheticEmail = getSyntheticEmailForUsername(cleanUser);
     try {
       const existingMap = await getDoc(doc(db, 'usernames', cleanUser));
-      const existingEmail = existingMap.exists() ? String(existingMap.data().email || '').trim().toLowerCase() : '';
-      const isStaleLegacyPrimaryMapping = isPrimaryOwnerSignup && existingEmail !== ADMIN_AUTH_EMAIL.toLowerCase();
-      if (existingMap.exists() && !isStaleLegacyPrimaryMapping) {
-        setError(
-          isPrimaryOwnerSignup
-            ? `اسم المستخدم @${ADMIN_USERNAME} مسجّل بالفعل في قاعدة البيانات. استخدم تبويب «دخول»، أو لو نسيت كلمة مروره احذفه من Firebase Console > Authentication > Users ثم أعد إنشاء الحساب هنا.`
-            : 'اسم المستخدم هذا محجوز بالفعل، اختر اسماً آخر.'
-        );
+      if (existingMap.exists()) {
+        setError('اسم المستخدم هذا محجوز بالفعل، اختر اسماً آخر.');
         setLoading(false);
         return;
       }
       const cred = await createUserWithEmailAndPassword(auth, syntheticEmail, password);
-      const safeDisplay = (displayName.trim() || (isPrimaryOwnerSignup ? 'Ahmed' : cleanUser)).slice(0, 60);
-      await updateProfile(cred.user, { displayName: safeDisplay });
+      await updateProfile(cred.user, { displayName: (displayName.trim() || cleanUser).slice(0, 60) });
       await cred.user.reload().catch(() => undefined);
       await cred.user.getIdToken(true).catch(() => undefined);
-      if (isPrimaryOwnerSignup) {
-        await ensurePrimaryOwnerLock(cred.user);
-      } else {
-        await setDoc(doc(db, 'usernames', cleanUser), {
-          uid: cred.user.uid,
-          email: syntheticEmail,
-          createdAt: serverTimestamp(),
-        });
-      }
+      await setDoc(doc(db, 'usernames', cleanUser), {
+        uid: cred.user.uid,
+        email: syntheticEmail,
+        createdAt: serverTimestamp(),
+      });
       onSuccess();
       onClose();
     } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (isPrimaryOwnerSignup && code.includes('email-already-in-use')) {
-        setError(`حساب @${ADMIN_USERNAME} مسجّل بالفعل في Firebase Authentication. استخدم تبويب «دخول» بكلمة مرورك، أو احذفه من Firebase Console > Authentication > Users ثم أعد إنشاؤه.`);
-      } else {
-        setError(getArabicAccountLinkError(err));
-      }
+      setError(getArabicAccountLinkError(err));
     } finally {
       setLoading(false);
     }

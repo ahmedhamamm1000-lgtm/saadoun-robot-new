@@ -9,9 +9,12 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export const ADMIN_USERNAME = 'ahmed1';
-export const ADMIN_AUTH_EMAIL = `${ADMIN_USERNAME}@user.saadoun.local`;
-export const OWNER_LOCK_DOC_ID = 'ahmed1';
+export const ADMIN_EMAIL = 'ahmedhamamm1000@gmail.com';
+export const ADMIN_USERNAME = 'ahmed';
+
+export function isVerifiedAdminEmail(email?: string | null, emailVerified?: boolean | null): boolean {
+  return Boolean(emailVerified && typeof email === 'string' && email.trim().toLowerCase() === ADMIN_EMAIL);
+}
 
 export enum OperationType {
   CREATE = 'create',

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'saadoun-pwa-v8';
+const CACHE_NAME = 'saadoun-pwa-v9';
 const PRECACHE_ASSETS = [
   '/',
   '/offline.html',

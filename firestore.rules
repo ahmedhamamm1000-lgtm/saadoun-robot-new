@@ -33,11 +33,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    // Primary owner is permanently bound to the UID stored in /ownerLock/ahmed1 (NOT tied to any hardcoded Gmail)
+    // Primary owner is the verified ahmedhamamm1000@gmail.com account (linkable to @ahmed username + password)
     function isPrimaryOwner() {
-      return isSignedIn() &&
-        exists(/databases/$(database)/documents/ownerLock/ahmed1) &&
-        get(/databases/$(database)/documents/ownerLock/ahmed1).data.ownerUid == request.auth.uid;
+      return isVerified() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.lower() == 'ahmedhamamm1000@gmail.com';
     }
 
     // Admin is either the primary owner UID OR an explicit UID granted inside /admins/{uid}
@@ -226,21 +227,9 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // ---- Immutable Primary Owner Lock (username @ahmed1, UID-bound, linkable to any Google account later) ----
-    match /ownerLock/ahmed1 {
-      allow get: if isSignedIn();
-      allow list: if false;
-      allow create: if isSignedIn() &&
-        !exists(/databases/$(database)/documents/ownerLock/ahmed1) &&
-        incoming().keys().hasAll(['ownerUid', 'username', 'createdAt']) &&
-        incoming().keys().hasOnly(['ownerUid', 'username', 'createdAt']) &&
-        incoming().ownerUid == request.auth.uid &&
-        incoming().username == 'ahmed1' &&
-        'email' in request.auth.token &&
-        request.auth.token.email is string &&
-        request.auth.token.email.lower() == 'ahmed1@user.saadoun.local' &&
-        incoming().createdAt == request.time;
-      allow update, delete: if false;
+    // ---- OwnerLock closed (primary owner is verified ahmedhamamm1000@gmail.com) ----
+    match /ownerLock/{lockId} {
+      allow read, write: if false;
     }
 
     // ---- Admins Allowlist (Primary Owner or Delegated Admins granted from Admin Panel) ----

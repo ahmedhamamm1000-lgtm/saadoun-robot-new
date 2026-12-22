@@ -29,7 +29,7 @@ import {
 } from 'firebase/auth';
 import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { RobotCustomization } from '../types';
-import { ADMIN_USERNAME, auth, db, googleProvider } from '../lib/firebase';
+import { ADMIN_EMAIL, ADMIN_USERNAME, auth, db, googleProvider, isVerifiedAdminEmail } from '../lib/firebase';
 import {
   getArabicAccountLinkError,
   getSyntheticEmailForUsername,
@@ -242,12 +242,13 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
       const targetEmail = passwordAuthEmail || getSyntheticEmailForUsername(cleanUser);
       const targetRef = doc(db, 'usernames', cleanUser);
       const existingSnap = await getDoc(targetRef);
-      if (existingSnap.exists() && existingSnap.data().uid !== targetUser.uid) {
+      const isPrimaryOwnerUser = isVerifiedAdminEmail(targetUser.email, targetUser.emailVerified);
+      if (existingSnap.exists() && existingSnap.data().uid !== targetUser.uid && !(isPrimaryOwnerUser && cleanUser === ADMIN_USERNAME)) {
         setAuthError(`اسم المستخدم @${cleanUser} محجوز لحساب آخر، اختر اسماً مختلفاً.`);
         return;
       }
 
-      if (!existingSnap.exists()) {
+      if (!existingSnap.exists() || (isPrimaryOwnerUser && cleanUser === ADMIN_USERNAME && existingSnap.data().uid !== targetUser.uid)) {
         await setDoc(targetRef, {
           uid: targetUser.uid,
           email: targetEmail,
@@ -581,7 +582,7 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
               </div>
               {isAdmin && (
                 <div className="rounded-xl bg-emerald-500/15 border border-emerald-400/30 px-3 py-2 text-[11px] text-emerald-200 leading-relaxed">
-                  حساب مدير نظام نشط: صلاحيتك مربوطة بمعرّف حسابك الدائم (UID) وليست مقيدة بأي إيميل محدد. يمكنك تغيير كلمة المرور أو ربط أي حساب Google هنا وستبقى كامل صلاحيات الإدارة محفوظة.
+                  حساب مدير نظام نشط ({ADMIN_EMAIL}) مربوط باسم المستخدم <strong>@{ADMIN_USERNAME}</strong>. يمكنك إضافة أو تغيير كلمة المرور هنا لتسجيل الدخول بـ Google أو بـ @{ADMIN_USERNAME} وكلمة المرور لنفس الحساب بكل صلاحياته.
                 </div>
               )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px]">
