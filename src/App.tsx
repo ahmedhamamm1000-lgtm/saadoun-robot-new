@@ -56,6 +56,7 @@ import {
   auth,
   db,
   googleProvider,
+  OWNER_LOCK_DOC_ID,
   testFirestoreConnection,
 } from './lib/firebase';
 import {
@@ -1319,7 +1320,7 @@ export default function App() {
     return unsubToken;
   }, []);
 
-  // Listen in real time to /admins/{uid} and /ownerLock/primary so owner/admin status syncs instantaneously
+  // Listen in real time to /admins/{uid} and /ownerLock/ahmed1 so owner/admin status syncs instantaneously
   useEffect(() => {
     if (!user?.uid) {
       setIsListedAdmin(false);
@@ -1337,7 +1338,7 @@ export default function App() {
       }
     );
     const unsubOwner = onSnapshot(
-      doc(db, 'ownerLock', 'primary'),
+      doc(db, 'ownerLock', OWNER_LOCK_DOC_ID),
       (snap) => {
         setPrimaryOwnerUid(snap.exists() && typeof snap.data().ownerUid === 'string' ? String(snap.data().ownerUid) : '');
         setAuthVersion((v) => v + 1);
@@ -3168,7 +3169,7 @@ export default function App() {
                 {effectiveRobotName}
               </button>
 
-              <nav aria-label="التنقل الرئيسي" className="hidden lg:flex flex-1 min-w-0 justify-start xl:justify-center items-center gap-2.5 xl:gap-5 overflow-x-auto text-[13px] xl:text-sm font-medium px-1">
+              <nav aria-label="التنقل الرئيسي" className="hidden lg:flex flex-1 min-w-0 justify-start 2xl:justify-center items-center gap-2 xl:gap-3.5 overflow-x-auto text-[12.5px] xl:text-[13.5px] font-medium px-1">
                 {navItems.map((item) => {
                   const isRooms = item.id === 'rooms';
                   return (
@@ -3258,7 +3259,7 @@ export default function App() {
                   })}
               </nav>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                 {!isAdmin && (
                   <button
                     type="button"
@@ -3300,7 +3301,7 @@ export default function App() {
                     className="flex items-center gap-1.5 rounded-xl bg-sky-500/20 border border-sky-400/35 text-sky-200 hover:bg-sky-500/30 font-bold px-2.5 py-1.5 text-xs whitespace-nowrap shrink-0 min-h-[38px]"
                   >
                     <Wand2 className="w-3.5 h-3.5" />
-                    <span className="hidden xl:inline">تعديل بالصوت</span>
+                    <span className="hidden 2xl:inline">تعديل بالصوت</span>
                   </button>
                 )}
 
@@ -3322,7 +3323,7 @@ export default function App() {
                       ) : (
                         <UserIcon className="w-4 h-4" />
                       )}
-                      <span className="hidden sm:inline max-w-[90px] truncate">{effectiveDisplayName}</span>
+                      <span className="hidden sm:inline max-w-[78px] truncate">{effectiveDisplayName}</span>
                       <Settings className="w-3.5 h-3.5 opacity-80" />
                     </button>
                   ) : (
@@ -3721,19 +3722,40 @@ export default function App() {
               )}
 
               {!isFullscreen && (
-                <div className={`flex flex-wrap items-center justify-center gap-x-5 gap-y-2 text-xs pt-2 ${customization.themeMode === 'dark' ? 'text-slate-400' : 'text-slate-600'}`}>
-                  <button type="button" onClick={() => setActiveTab('chat')} className="hover:text-sky-400 transition-colors">دردشة نصية وصوتية</button>
-                  <span aria-hidden="true" className="opacity-40">·</span>
-                  <button type="button" onClick={() => setActiveTab('rooms')} className="hover:text-sky-400 text-sky-400/90 font-semibold transition-colors">غرف جماعية</button>
-                  <span aria-hidden="true" className="opacity-40">·</span>
-                  <button type="button" onClick={() => setActiveTab('guard')} className="hover:text-sky-400 transition-colors">كاميرا ورؤية مستمرة</button>
+                <div className={`flex flex-wrap items-center justify-center gap-2.5 text-xs pt-2 ${customization.themeMode === 'dark' ? 'text-slate-300' : 'text-slate-700'}`}>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('chat')}
+                    className="glass-button rounded-xl px-3.5 py-2 font-semibold inline-flex items-center gap-1.5 hover:text-sky-300 transition-colors min-h-[38px]"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                    <span>دردشة نصية وصوتية</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('rooms')}
+                    className="rounded-xl px-3.5 py-2 font-bold inline-flex items-center gap-1.5 bg-sky-500/20 border border-sky-400/40 text-sky-300 hover:bg-sky-500/30 transition-colors min-h-[38px]"
+                  >
+                    <Users className="w-3.5 h-3.5 shrink-0" />
+                    <span>غرف جماعية</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('guard')}
+                    className="glass-button rounded-xl px-3.5 py-2 font-semibold inline-flex items-center gap-1.5 hover:text-sky-300 transition-colors min-h-[38px]"
+                  >
+                    <Camera className="w-3.5 h-3.5 shrink-0" />
+                    <span>كاميرا ورؤية مستمرة</span>
+                  </button>
                   {isAdmin && (
-                    <>
-                      <span aria-hidden="true" className="opacity-40">·</span>
-                      <button type="button" onClick={() => setActiveTab('diagnostics')} className="hover:text-sky-400 transition-colors">
-                        التشخيص الذاتي {recentErrors.length > 0 ? `(${recentErrors.length})` : ''}
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('diagnostics')}
+                      className="glass-button rounded-xl px-3.5 py-2 font-semibold inline-flex items-center gap-1.5 hover:text-sky-300 transition-colors min-h-[38px]"
+                    >
+                      <Activity className="w-3.5 h-3.5 shrink-0" />
+                      <span>التشخيص الذاتي {recentErrors.length > 0 ? `(${recentErrors.length})` : ''}</span>
+                    </button>
                   )}
                 </div>
               )}

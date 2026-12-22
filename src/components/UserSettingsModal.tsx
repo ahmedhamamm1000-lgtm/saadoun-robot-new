@@ -231,7 +231,7 @@ export const UserSettingsModal: React.FC<UserSettingsModalProps> = ({
     }
 
     if (cleanUser === ADMIN_USERNAME && !isAdmin) {
-      setAuthError('اسم المستخدم @ahmed محجوز لحساب المالك الأساسي.');
+      setAuthError(`اسم المستخدم @${ADMIN_USERNAME} محجوز لحساب المالك الأساسي.`);
       return;
     }
 

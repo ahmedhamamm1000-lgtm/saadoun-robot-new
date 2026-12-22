@@ -33,13 +33,13 @@ test('inspectLinkedProviders accurately detects Google and password linking and 
 
   const ownerWithLinkedGoogle = inspectLinkedProviders(
     [
-      { providerId: 'password', email: 'ahmed@user.saadoun.local' },
+      { providerId: 'password', email: 'ahmed1@user.saadoun.local' },
       { providerId: 'google.com', email: 'any_google@gmail.com' },
     ],
-    'ahmed@user.saadoun.local'
+    'ahmed1@user.saadoun.local'
   );
   assert.equal(ownerWithLinkedGoogle.email, 'any_google@gmail.com');
-  assert.equal(ownerWithLinkedGoogle.passwordEmail, 'ahmed@user.saadoun.local');
+  assert.equal(ownerWithLinkedGoogle.passwordEmail, 'ahmed1@user.saadoun.local');
   assert.equal(ownerWithLinkedGoogle.isSyntheticEmail, false);
 
   const synthetic = inspectLinkedProviders(

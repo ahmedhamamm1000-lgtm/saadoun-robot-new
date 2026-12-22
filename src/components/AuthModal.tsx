@@ -9,7 +9,7 @@ import {
   type User as FirebaseUser,
 } from 'firebase/auth';
 import { doc, getDoc, serverTimestamp, setDoc } from 'firebase/firestore';
-import { ADMIN_AUTH_EMAIL, ADMIN_USERNAME, auth, db, googleProvider } from '../lib/firebase';
+import { ADMIN_AUTH_EMAIL, ADMIN_USERNAME, auth, db, googleProvider, OWNER_LOCK_DOC_ID } from '../lib/firebase';
 import {
   classifyLoginIdentifier,
   getArabicAccountLinkError,
@@ -53,7 +53,7 @@ async function ensurePrimaryOwnerLock(fbUser: FirebaseUser): Promise<boolean> {
   }
 
   try {
-    const lockRef = doc(db, 'ownerLock', 'primary');
+    const lockRef = doc(db, 'ownerLock', OWNER_LOCK_DOC_ID);
     const lockSnap = await getDoc(lockRef);
     if (!lockSnap.exists()) {
       await setDoc(lockRef, {
@@ -132,50 +132,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
         }
       }
 
-      let signedInUser: FirebaseUser | null = null;
-      try {
-        const cred = await signInWithEmailAndPassword(auth, targetEmail, password);
-        signedInUser = cred.user;
-      } catch (signInErr) {
-        const code = (signInErr as { code?: string })?.code || '';
-        if (isPrimaryOwnerLogin && (code.includes('user-not-found') || code.includes('invalid-credential'))) {
-          try {
-            const created = await createUserWithEmailAndPassword(auth, ADMIN_AUTH_EMAIL, password);
-            await updateProfile(created.user, { displayName: 'Ahmed' }).catch(() => undefined);
-            signedInUser = created.user;
-          } catch (createErr) {
-            const createCode = (createErr as { code?: string })?.code || '';
-            if (createCode.includes('email-already-in-use')) {
-              setError('كلمة المرور غير صحيحة لحساب Ahmed.');
-              return;
-            }
-            throw createErr;
-          }
-        } else {
-          throw signInErr;
-        }
+      const cred = await signInWithEmailAndPassword(auth, targetEmail, password);
+      const signedInUser = cred.user;
+      await signedInUser.reload().catch(() => undefined);
+      await signedInUser.getIdToken(true).catch(() => undefined);
+      if (isPrimaryOwnerLogin) {
+        await ensurePrimaryOwnerLock(signedInUser);
       }
-
-      if (signedInUser) {
-        await signedInUser.reload().catch(() => undefined);
-        await signedInUser.getIdToken(true).catch(() => undefined);
-        if (isPrimaryOwnerLogin) {
-          await ensurePrimaryOwnerLock(signedInUser);
-        }
-        if (parsed.kind === 'username' && !foundUsernameDoc && !isPrimaryOwnerLogin) {
-          setNotice(`تم الدخول بالحساب باسم @${parsed.value}. يمكنك ربط حساب Google من إعدادات الحساب > الأمان.`);
-        }
-        onSuccess();
-        onClose();
+      if (parsed.kind === 'username' && !foundUsernameDoc && !isPrimaryOwnerLogin) {
+        setNotice(`تم الدخول بالحساب باسم @${parsed.value}. يمكنك ربط حساب Google من إعدادات الحساب > الأمان.`);
       }
+      onSuccess();
+      onClose();
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
-      if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
+      if (code.includes('user-not-found') && isPrimaryOwnerLogin) {
+        setError(`حساب ${ADMIN_USERNAME} غير موجود بعد. افتح تبويب «حساب جديد» واكتب اسم المستخدم ${ADMIN_USERNAME} وكلمة مرورك لإنشائه لأول مرة.`);
+      } else if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
         setError(
           isPrimaryOwnerLogin
-            ? 'كلمة المرور غير صحيحة لحساب Ahmed.'
+            ? `كلمة المرور غير صحيحة لحساب ${ADMIN_USERNAME}، أو لم يتم إنشاء الحساب بعد. لو دي أول مرة، افتح تبويب «حساب جديد» واكتب ${ADMIN_USERNAME} وكلمة المرور.`
             : parsed.kind === 'username'
-              ? `تعذر الدخول باسم المستخدم (@${parsed.value}). تأكد من كلمة المرور أو اربط اسم المستخدم من «إعدادات الحساب > الأمان والدخول».`
+              ? `تعذر الدخول باسم المستخدم (@${parsed.value}). تأكد من كلمة المرور أو أنشئ الحساب من تبويب «حساب جديد».`
               : 'بيانات الدخول غير صحيحة. لو كنت سجلت بحساب Google لأول مرة ولم تضف كلمة مرور بعد، اضغط «Google» للدخول ثم أضف كلمة مرور من «إعدادات الحساب > الأمان والدخول».'
         );
       } else {
@@ -197,7 +175,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       return;
     }
     if (cleanUser === ADMIN_USERNAME) {
-      setError('اسم المستخدم Ahmed محجوز. إن كنت المالك استخدم تبويب «دخول» لإدخال كلمة المرور.');
+      setError(`لإنشاء حساب ${ADMIN_USERNAME} لأول مرة، استخدم تبويب «حساب جديد» بالأعلى واكتب اسم المستخدم ${ADMIN_USERNAME} وكلمة المرور (بدون بريد)، أو استخدم تبويب «دخول» إن كان الحساب موجوداً بالفعل.`);
       return;
     }
     if (cleanUser && !isValidUsername(cleanUser)) {
@@ -243,10 +221,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
     setError(null);
     setNotice(null);
     const cleanUser = sanitizeUsernameInput(username);
-    if (cleanUser === ADMIN_USERNAME) {
-      setError('اسم المستخدم Ahmed محجوز. إن كنت المالك استخدم تبويب «دخول» لإدخال كلمة المرور.');
-      return;
-    }
     if (!isValidUsername(cleanUser)) {
       setError('اسم المستخدم يجب أن يكون 3 أحرف إنجليزية أو أرقام على الأقل (بدون مسافات).');
       return;
@@ -255,26 +229,42 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       setError('كلمة المرور يجب ألا تقل عن 6 أحرف.');
       return;
     }
+    const isPrimaryOwnerSignup = cleanUser === ADMIN_USERNAME;
     setLoading(true);
-    const syntheticEmail = getSyntheticEmailForUsername(cleanUser);
+    const syntheticEmail = isPrimaryOwnerSignup ? ADMIN_AUTH_EMAIL : getSyntheticEmailForUsername(cleanUser);
     try {
       const existingMap = await getDoc(doc(db, 'usernames', cleanUser));
       if (existingMap.exists()) {
-        setError('اسم المستخدم هذا محجوز بالفعل، اختر اسماً آخر.');
+        setError(
+          isPrimaryOwnerSignup
+            ? `اسم المستخدم @${ADMIN_USERNAME} تم إنشاؤه بالفعل. استخدم تبويب «دخول» لتسجيل الدخول بكلمة المرور الخاصة بك.`
+            : 'اسم المستخدم هذا محجوز بالفعل، اختر اسماً آخر.'
+        );
         setLoading(false);
         return;
       }
       const cred = await createUserWithEmailAndPassword(auth, syntheticEmail, password);
-      await updateProfile(cred.user, { displayName: (displayName.trim() || cleanUser).slice(0, 60) });
+      const safeDisplay = (displayName.trim() || (isPrimaryOwnerSignup ? 'Ahmed' : cleanUser)).slice(0, 60);
+      await updateProfile(cred.user, { displayName: safeDisplay });
       await setDoc(doc(db, 'usernames', cleanUser), {
         uid: cred.user.uid,
         email: syntheticEmail,
         createdAt: serverTimestamp(),
       });
+      if (isPrimaryOwnerSignup) {
+        await ensurePrimaryOwnerLock(cred.user);
+      }
+      await cred.user.reload().catch(() => undefined);
+      await cred.user.getIdToken(true).catch(() => undefined);
       onSuccess();
       onClose();
     } catch (err) {
-      setError(getArabicAccountLinkError(err));
+      const code = (err as { code?: string })?.code || '';
+      if (isPrimaryOwnerSignup && code.includes('email-already-in-use')) {
+        setError(`حساب @${ADMIN_USERNAME} مسجّل بالفعل. استخدم تبويب «دخول» بكلمة المرور الخاصة بك.`);
+      } else {
+        setError(getArabicAccountLinkError(err));
+      }
     } finally {
       setLoading(false);
     }
@@ -532,8 +522,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
 
         {tab === 'username_signup' && (
           <form onSubmit={(e) => void handleUsernameOnlySignup(e)} className="space-y-3">
-            <div className="rounded-2xl bg-amber-500/10 border border-amber-400/25 px-3 py-2 text-[11px] text-amber-200 leading-relaxed text-center">
-              تنبيه: هذا التبويب لإنشاء <strong>حساب جديد منفصل</strong> فقط. لو عندك حساب Google (أو حساب مدير) وعايز تربط له اسم مستخدم وكلمة مرور بنفس صلاحياته، ادخل بـ Google أولاً ثم افتح <strong>إعدادات الحساب &gt; الأمان</strong>.
+            <div className="rounded-2xl bg-sky-500/10 border border-sky-400/25 px-3 py-2 text-[11px] text-sky-100 leading-relaxed text-center">
+              أنشئ حسابك باسم مستخدم وكلمة مرور مباشرة؛ وبعد الدخول يمكنك ربط أي حساب Google من <strong>إعدادات الحساب &gt; الأمان</strong>.
             </div>
             <div className="relative">
               <User className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />

@@ -29,7 +29,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { ADMIN_USERNAME, auth, db } from '../../lib/firebase';
+import { ADMIN_USERNAME, auth, db, OWNER_LOCK_DOC_ID } from '../../lib/firebase';
 import { RechargeRequestRecord, UserProfileRecord } from '../../types';
 import { ConfirmDialog } from '../ConfirmDialog';
 import {
@@ -98,7 +98,7 @@ export const AdminUsersSection: React.FC<AdminUsersSectionProps> = ({
     try {
       const [snap, lockSnap] = await Promise.all([
         getDocs(collection(db, 'admins')),
-        getDoc(doc(db, 'ownerLock', 'primary')),
+        getDoc(doc(db, 'ownerLock', OWNER_LOCK_DOC_ID)),
       ]);
       const set = new Set<string>();
       snap.forEach((d) => set.add(d.id));
