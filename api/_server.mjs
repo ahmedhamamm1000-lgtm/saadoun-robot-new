@@ -2075,7 +2075,13 @@ async function startServer() {
   setupWebSocketServer(server);
   if (!IS_PROD && !IS_VERCEL) {
     const { createServer: createViteServer } = await import("vite");
-    const vite = await createViteServer({ server: { middlewareMode: true }, appType: "spa" });
+    const vite = await createViteServer({
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === "false" ? void 0 : false
+      },
+      appType: "spa"
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, "dist");
