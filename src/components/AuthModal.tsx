@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Mail, Lock, User, LogIn, UserPlus, Loader2, AlertCircle, ShieldCheck } from 'lucide-react';
+import { X, Mail, Lock, User, LogIn, UserPlus, Loader2, AlertCircle, ShieldCheck, Eye, EyeOff } from 'lucide-react';
 import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -38,20 +38,7 @@ async function ensurePrimaryOwnerLock(fbUser: FirebaseUser): Promise<boolean> {
     .toLowerCase();
   if (pwEmail !== ADMIN_AUTH_EMAIL.toLowerCase()) return false;
 
-  try {
-    const unameRef = doc(db, 'usernames', ADMIN_USERNAME);
-    const unameSnap = await getDoc(unameRef);
-    if (!unameSnap.exists()) {
-      await setDoc(unameRef, {
-        uid: fbUser.uid,
-        email: ADMIN_AUTH_EMAIL,
-        createdAt: serverTimestamp(),
-      });
-    }
-  } catch {
-    // non-fatal username sync
-  }
-
+  let locked = false;
   try {
     const lockRef = doc(db, 'ownerLock', OWNER_LOCK_DOC_ID);
     const lockSnap = await getDoc(lockRef);
@@ -61,12 +48,37 @@ async function ensurePrimaryOwnerLock(fbUser: FirebaseUser): Promise<boolean> {
         username: ADMIN_USERNAME,
         createdAt: serverTimestamp(),
       });
-      return true;
+      locked = true;
+    } else {
+      locked = lockSnap.data().ownerUid === fbUser.uid;
     }
-    return lockSnap.data().ownerUid === fbUser.uid;
   } catch {
     return false;
   }
+
+  // Only AFTER /ownerLock/ahmed1 is bound to this UID (so isAdmin() is true in Firestore rules),
+  // repair /usernames/ahmed1 if it was missing or pointed to a stale legacy email.
+  if (locked) {
+    try {
+      const unameRef = doc(db, 'usernames', ADMIN_USERNAME);
+      const unameSnap = await getDoc(unameRef);
+      if (
+        !unameSnap.exists() ||
+        unameSnap.data().uid !== fbUser.uid ||
+        String(unameSnap.data().email || '').trim().toLowerCase() !== ADMIN_AUTH_EMAIL.toLowerCase()
+      ) {
+        await setDoc(unameRef, {
+          uid: fbUser.uid,
+          email: ADMIN_AUTH_EMAIL,
+          createdAt: serverTimestamp(),
+        });
+      }
+    } catch {
+      // non-fatal username sync
+    }
+  }
+
+  return locked;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }) => {
@@ -77,6 +89,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
   const [username, setUsername] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -119,16 +132,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       let targetEmail = parsed.value;
       let foundUsernameDoc = false;
       if (parsed.kind === 'username') {
-        try {
-          const mapSnap = await getDoc(doc(db, 'usernames', parsed.value));
-          if (mapSnap.exists() && typeof mapSnap.data().email === 'string' && mapSnap.data().email.trim()) {
-            targetEmail = String(mapSnap.data().email).trim().toLowerCase();
-            foundUsernameDoc = true;
-          } else {
-            targetEmail = isPrimaryOwnerLogin ? ADMIN_AUTH_EMAIL : getSyntheticEmailForUsername(parsed.value);
+        if (isPrimaryOwnerLogin) {
+          targetEmail = ADMIN_AUTH_EMAIL;
+          foundUsernameDoc = true;
+        } else {
+          try {
+            const mapSnap = await getDoc(doc(db, 'usernames', parsed.value));
+            if (mapSnap.exists() && typeof mapSnap.data().email === 'string' && mapSnap.data().email.trim()) {
+              targetEmail = String(mapSnap.data().email).trim().toLowerCase();
+              foundUsernameDoc = true;
+            } else {
+              targetEmail = getSyntheticEmailForUsername(parsed.value);
+            }
+          } catch {
+            targetEmail = getSyntheticEmailForUsername(parsed.value);
           }
-        } catch {
-          targetEmail = isPrimaryOwnerLogin ? ADMIN_AUTH_EMAIL : getSyntheticEmailForUsername(parsed.value);
         }
       }
 
@@ -151,7 +169,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       } else if (code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found')) {
         setError(
           isPrimaryOwnerLogin
-            ? `كلمة المرور غير صحيحة لحساب ${ADMIN_USERNAME}، أو لم يتم إنشاء الحساب بعد. لو دي أول مرة، افتح تبويب «حساب جديد» واكتب ${ADMIN_USERNAME} وكلمة المرور.`
+            ? `كلمة المرور غير صحيحة لحساب ${ADMIN_USERNAME}، أو الحساب غير موجود بعد. لو دي أول مرة افتح تبويب «حساب جديد» واكتب ${ADMIN_USERNAME} وكلمة مرورك. ولو الحساب اتسجّل قبل كده بكلمة مرور تانية، احذفه من Firebase Console > Authentication > Users ثم أعد إنشاؤه.`
             : parsed.kind === 'username'
               ? `تعذر الدخول باسم المستخدم (@${parsed.value}). تأكد من كلمة المرور أو أنشئ الحساب من تبويب «حساب جديد».`
               : 'بيانات الدخول غير صحيحة. لو كنت سجلت بحساب Google لأول مرة ولم تضف كلمة مرور بعد، اضغط «Google» للدخول ثم أضف كلمة مرور من «إعدادات الحساب > الأمان والدخول».'
@@ -234,10 +252,12 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
     const syntheticEmail = isPrimaryOwnerSignup ? ADMIN_AUTH_EMAIL : getSyntheticEmailForUsername(cleanUser);
     try {
       const existingMap = await getDoc(doc(db, 'usernames', cleanUser));
-      if (existingMap.exists()) {
+      const existingEmail = existingMap.exists() ? String(existingMap.data().email || '').trim().toLowerCase() : '';
+      const isStaleLegacyPrimaryMapping = isPrimaryOwnerSignup && existingEmail !== ADMIN_AUTH_EMAIL.toLowerCase();
+      if (existingMap.exists() && !isStaleLegacyPrimaryMapping) {
         setError(
           isPrimaryOwnerSignup
-            ? `اسم المستخدم @${ADMIN_USERNAME} تم إنشاؤه بالفعل. استخدم تبويب «دخول» لتسجيل الدخول بكلمة المرور الخاصة بك.`
+            ? `اسم المستخدم @${ADMIN_USERNAME} مسجّل بالفعل في قاعدة البيانات. استخدم تبويب «دخول»، أو لو نسيت كلمة مروره احذفه من Firebase Console > Authentication > Users ثم أعد إنشاء الحساب هنا.`
             : 'اسم المستخدم هذا محجوز بالفعل، اختر اسماً آخر.'
         );
         setLoading(false);
@@ -246,22 +266,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
       const cred = await createUserWithEmailAndPassword(auth, syntheticEmail, password);
       const safeDisplay = (displayName.trim() || (isPrimaryOwnerSignup ? 'Ahmed' : cleanUser)).slice(0, 60);
       await updateProfile(cred.user, { displayName: safeDisplay });
-      await setDoc(doc(db, 'usernames', cleanUser), {
-        uid: cred.user.uid,
-        email: syntheticEmail,
-        createdAt: serverTimestamp(),
-      });
-      if (isPrimaryOwnerSignup) {
-        await ensurePrimaryOwnerLock(cred.user);
-      }
       await cred.user.reload().catch(() => undefined);
       await cred.user.getIdToken(true).catch(() => undefined);
+      if (isPrimaryOwnerSignup) {
+        await ensurePrimaryOwnerLock(cred.user);
+      } else {
+        await setDoc(doc(db, 'usernames', cleanUser), {
+          uid: cred.user.uid,
+          email: syntheticEmail,
+          createdAt: serverTimestamp(),
+        });
+      }
       onSuccess();
       onClose();
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (isPrimaryOwnerSignup && code.includes('email-already-in-use')) {
-        setError(`حساب @${ADMIN_USERNAME} مسجّل بالفعل. استخدم تبويب «دخول» بكلمة المرور الخاصة بك.`);
+        setError(`حساب @${ADMIN_USERNAME} مسجّل بالفعل في Firebase Authentication. استخدم تبويب «دخول» بكلمة مرورك، أو احذفه من Firebase Console > Authentication > Users ثم أعد إنشاؤه.`);
       } else {
         setError(getArabicAccountLinkError(err));
       }
@@ -433,15 +454,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
                   <input
-                    type="password"
+                    type={showPassword ? 'text' : 'password'}
                     required
                     minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="كلمة المرور (6 أحرف فأكثر)"
-                    className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
+                    className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-10 py-3 text-sm text-slate-100 min-h-[46px]"
                     dir="ltr"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute left-3 top-3 text-slate-400 hover:text-slate-200 p-0.5"
+                    aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
                 <button
                   type="button"
@@ -497,15 +526,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
                 <div className="relative">
                   <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
                   <input
-                    type="password"
+                    type={showPassword ? 'text' : 'password'}
                     required
                     minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="كلمة المرور (6 أحرف فأكثر)"
-                    className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
+                    className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-10 py-3 text-sm text-slate-100 min-h-[46px]"
                     dir="ltr"
                   />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute left-3 top-3 text-slate-400 hover:text-slate-200 p-0.5"
+                    aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
                 </div>
                 <button
                   type="submit"
@@ -550,15 +587,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ open, onClose, onSuccess }
             <div className="relative">
               <Lock className="w-4 h-4 text-slate-400 absolute right-3.5 top-3.5" />
               <input
-                type="password"
+                type={showPassword ? 'text' : 'password'}
                 required
                 minLength={6}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="كلمة المرور (6 أحرف فأكثر)"
-                className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-4 py-3 text-sm text-slate-100 min-h-[46px]"
+                className="w-full bg-white/[0.06] border border-white/[0.12] rounded-2xl pr-10 pl-10 py-3 text-sm text-slate-100 min-h-[46px]"
                 dir="ltr"
               />
+              <button
+                type="button"
+                onClick={() => setShowPassword((v) => !v)}
+                className="absolute left-3 top-3 text-slate-400 hover:text-slate-200 p-0.5"
+                aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+              >
+                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
             </div>
             <p className="text-[11px] text-slate-400 leading-relaxed">
               تُدار كلمات المرور بأمان داخل Firebase Authentication ولا تُحفظ كنص صريح أبداً.
